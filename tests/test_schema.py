@@ -565,13 +565,22 @@ def test_company_name_hygiene() -> None:
     if not patterns_path.is_file():
         pytest.skip("context/forbidden_patterns.txt not present")
 
-    terms = [
-        line.strip().lower()
+    raw_patterns = [
+        line.strip()
         for line in patterns_path.read_text(encoding="utf-8").splitlines()
         if line.strip() and not line.strip().startswith("#")
     ]
-    if not terms:
+    if not raw_patterns:
         pytest.skip("No patterns configured in context/forbidden_patterns.txt")
+
+    compiled: list[tuple[int, re.Pattern[str]]] = []
+    for idx, pat_str in enumerate(raw_patterns, start=1):
+        try:
+            compiled.append((idx, re.compile(pat_str, re.IGNORECASE)))
+        except re.error as exc:
+            pytest.fail(
+                f"Invalid regex in context/forbidden_patterns.txt at pattern index {idx}: {exc.msg}"
+            )
 
     text_exts = {".md", ".json", ".yaml", ".yml", ".py", ".toml", ".txt"}
     raw = subprocess.check_output(["git", "ls-files", "-z"], cwd=REPO_ROOT)
@@ -579,12 +588,14 @@ def test_company_name_hygiene() -> None:
         if not rel_bytes:
             continue
         rel = rel_bytes.decode("utf-8", errors="replace")
+        for idx, pat in compiled:
+            assert pat.search(rel) is None, f"Forbidden pattern #{idx} matched tracked path: {rel}"
         path = REPO_ROOT / rel
         if not path.is_file() or path.suffix.lower() not in text_exts:
             continue
-        content = path.read_text(encoding="utf-8", errors="ignore").lower()
-        for term in terms:
-            assert term not in content, f"Forbidden pattern match found in {rel}"
+        content = path.read_text(encoding="utf-8", errors="ignore")
+        for idx, pat in compiled:
+            assert pat.search(content) is None, f"Forbidden pattern #{idx} matched content in: {rel}"
 
 
 def test_schema_and_pydantic_loader_required_nullable_parity() -> None:

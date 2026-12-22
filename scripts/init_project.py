@@ -395,6 +395,30 @@ def _copy_locked_files(
     return locked_files
 
 
+def _resolve_rejected_pdf_dest(
+    resolved_target: Path, src_file: Path, date_tag: str
+) -> tuple[str, Path, bool]:
+    """Return (rel_path, abs_path, is_identical_existing) inside docs/references/rejected/."""
+    base_rel = f"docs/references/rejected/{src_file.name}"
+    base_dest = (resolved_target / base_rel).resolve()
+    if not base_dest.exists():
+        return base_rel, base_dest, False
+    src_sha = _sha256_file(src_file)
+    if _sha256_file(base_dest) == src_sha:
+        return base_rel, base_dest, True
+    idx = 0
+    while True:
+        suffix = f"_superseded_{date_tag}" if idx == 0 else f"_superseded_{date_tag}_{idx}"
+        cand_name = f"{src_file.stem}{suffix}{src_file.suffix}"
+        cand_rel = f"docs/references/rejected/{cand_name}"
+        cand_dest = (resolved_target / cand_rel).resolve()
+        if not cand_dest.exists():
+            return cand_rel, cand_dest, False
+        if _sha256_file(cand_dest) == src_sha:
+            return cand_rel, cand_dest, True
+        idx += 1
+
+
 def _sync_references_links_yaml(
     project_root: Path,
     locked_files: list[dict[str, Any]],
@@ -402,7 +426,8 @@ def _sync_references_links_yaml(
     links_by_path: dict[str, dict[str, Any]],
     materials_by_id: dict[str, dict[str, Any]],
     standards_by_id: dict[str, dict[str, Any]],
-    moved_pdfs: list[tuple[str, str]] | None = None,
+    moved_pdfs: list[tuple[str, str, dict[str, Any] | None]] | None = None,
+    removed_paths: set[str] | None = None,
 ) -> None:
     """Seed or update docs/references/references_links.yaml preserving user-added entries."""
     manifest_path = project_root / "docs" / "references" / "references_links.yaml"
@@ -429,14 +454,8 @@ def _sync_references_links_yaml(
         if isinstance(rel, str) and rel:
             by_path[rel] = item
 
-    for old_rel, new_rel in moved_pdfs or []:
-        if old_rel in by_path:
-            entry = by_path.pop(old_rel)
-            entry["path"] = new_rel
-            moved_file = project_root / new_rel
-            if moved_file.is_file():
-                entry["sha256"] = _sha256_file(moved_file)
-            by_path[new_rel] = entry
+    for rel in removed_paths or ():
+        by_path.pop(rel, None)
 
     def _meta_from_origin(origin: str, src_rel: str, target_rel: str) -> tuple[str, str]:
         link_entry = links_by_path.get(src_rel) or {}
@@ -452,7 +471,41 @@ def _sync_references_links_yaml(
             str(issuer or "Unknown"),
         )
 
-    today_iso = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    def _checked_date_str(link_entry: dict[str, Any]) -> str | None:
+        checked_on = link_entry.get("url_checked_on")
+        return str(checked_on) if checked_on is not None else None
+
+    for old_rel, new_rel, old_rec in moved_pdfs or []:
+        moved_file = project_root / new_rel
+        actual_sha = _sha256_file(moved_file) if moved_file.is_file() else None
+        if old_rel in by_path:
+            entry = by_path.pop(old_rel)
+            entry["path"] = new_rel
+            if actual_sha and actual_sha != entry.get("sha256"):
+                entry["sha256"] = actual_sha
+            by_path[new_rel] = entry
+        else:
+            origin = str((old_rec or {}).get("origin", ""))
+            src_rel = str((old_rec or {}).get("source_path", ""))
+            link_entry = links_by_path.get(src_rel) or {}
+            title, issuer = _meta_from_origin(origin, src_rel, new_rel)
+            prev = by_path.get(new_rel) or {}
+            resolved_sha = actual_sha or (old_rec or {}).get("sha256") or (old_rec or {}).get("expected_sha256")
+            retrieved = (
+                prev["retrieved_on"]
+                if prev.get("sha256") == resolved_sha and "retrieved_on" in prev
+                else _checked_date_str(link_entry)
+            )
+            by_path[new_rel] = {
+                "path": new_rel,
+                "title": title,
+                "issuer": issuer,
+                "url": (old_rec or {}).get("url", link_entry.get("url")),
+                "access": (old_rec or {}).get("access") or link_entry.get("access") or "unknown",
+                "retrieved_on": retrieved,
+                "revision": link_entry.get("note") or prev.get("revision"),
+                "sha256": resolved_sha,
+            }
 
     for rec in locked_files:
         origin = str(rec.get("origin", ""))
@@ -462,15 +515,22 @@ def _sync_references_links_yaml(
         src_rel = str(rec.get("source_path", ""))
         link_entry = links_by_path.get(src_rel) or {}
         title, issuer = _meta_from_origin(origin, src_rel, target_rel)
+        prev = by_path.get(target_rel) or {}
+        new_sha = rec.get("sha256")
+        retrieved = (
+            prev["retrieved_on"]
+            if prev.get("sha256") == new_sha and "retrieved_on" in prev
+            else _checked_date_str(link_entry)
+        )
         by_path[target_rel] = {
             "path": target_rel,
             "title": title,
             "issuer": issuer,
             "url": link_entry.get("url"),
             "access": link_entry.get("access") or "unknown",
-            "retrieved_on": today_iso,
+            "retrieved_on": retrieved,
             "revision": link_entry.get("note") or None,
-            "sha256": rec.get("sha256"),
+            "sha256": new_sha,
         }
 
     for rec in link_only_pdfs:
@@ -484,17 +544,21 @@ def _sync_references_links_yaml(
         prev = by_path.get(target_rel) or {}
         existing_file = project_root / target_rel
         local_sha = _sha256_file(existing_file) if existing_file.is_file() else None
-        checked_on = link_entry.get("url_checked_on")
-        checked_str = str(checked_on) if checked_on is not None else None
+        resolved_sha = local_sha or prev.get("sha256") or rec.get("expected_sha256")
+        retrieved = (
+            prev["retrieved_on"]
+            if prev.get("sha256") == resolved_sha and "retrieved_on" in prev
+            else _checked_date_str(link_entry)
+        )
         by_path[target_rel] = {
             "path": target_rel,
             "title": title,
             "issuer": issuer,
             "url": rec.get("url", link_entry.get("url")),
             "access": rec.get("access") or link_entry.get("access") or "unknown",
-            "retrieved_on": prev.get("retrieved_on") if local_sha else checked_str,
+            "retrieved_on": retrieved,
             "revision": link_entry.get("note") or prev.get("revision"),
-            "sha256": local_sha or prev.get("sha256") or rec.get("expected_sha256"),
+            "sha256": resolved_sha,
         }
 
     entries_sorted = [by_path[k] for k in sorted(by_path)]
@@ -684,14 +748,20 @@ def update_project_materials(
 
     locked_files = _copy_locked_files(copy_plan, resolved_target, links_by_path)
 
-    moved_pdfs: list[tuple[str, str]] = []
+    moved_pdfs: list[tuple[str, str, dict[str, Any] | None]] = []
+    removed_manifest_paths: set[str] = set()
+    removed_ids = (set(old_materials) - set(effective_materials)) | (
+        set(old_standards) - set(effective_standards)
+    )
+    date_tag = datetime.now(timezone.utc).strftime("%Y%m%d")
     if prune_removed:
-        old_targets = {
-            e["target_path"]
-            for section in ("files", "link_only_pdfs")
-            for e in old_lock.get(section, [])
-            if "target_path" in e
-        }
+        old_entry_by_target: dict[str, dict[str, Any]] = {}
+        for section in ("files", "link_only_pdfs"):
+            for entry in old_lock.get(section, []):
+                tpath = entry.get("target_path")
+                if isinstance(tpath, str) and tpath:
+                    old_entry_by_target[tpath] = entry
+        old_targets = set(old_entry_by_target)
         new_targets = {
             e["target_path"] for e in locked_files if "target_path" in e
         } | {
@@ -701,8 +771,14 @@ def update_project_materials(
             Path(rel).name: rel for rel in new_targets if rel.lower().endswith(".pdf")
         }
         for rel in sorted(old_targets - new_targets):
+            old_rec = old_entry_by_target.get(rel)
+            origin = str((old_rec or {}).get("origin", ""))
+            item_id = origin.split(":", 1)[1] if ":" in origin else ""
+            is_deselected = item_id in removed_ids
             candidate = (resolved_target / rel).resolve()
             if not (resolved_target in candidate.parents and candidate.is_file()):
+                if rel.lower().endswith(".pdf") and is_deselected:
+                    removed_manifest_paths.add(rel)
                 continue
             if rel.lower().endswith(".pdf"):
                 if (
@@ -715,16 +791,42 @@ def update_project_materials(
                     if not migrated_dest.exists():
                         migrated_dest.parent.mkdir(parents=True, exist_ok=True)
                         shutil.move(str(candidate), str(migrated_dest))
-                        moved_pdfs.append((rel, migrated_rel))
+                        moved_pdfs.append((rel, migrated_rel, old_rec))
                         print(f"Moved PDF: {rel} -> {migrated_rel}", file=sys.stderr)
-                        continue
-                rejected_rel = f"docs/references/rejected/{candidate.name}"
-                dest = (resolved_target / rejected_rel).resolve()
+                    elif _sha256_file(candidate) == _sha256_file(migrated_dest):
+                        candidate.unlink()
+                        removed_manifest_paths.add(rel)
+                        print(
+                            f"Removed flat duplicate: {rel} (matches {migrated_rel})",
+                            file=sys.stderr,
+                        )
+                    else:
+                        rejected_rel, dest, same_sha = _resolve_rejected_pdf_dest(
+                            resolved_target, candidate, date_tag
+                        )
+                        if same_sha:
+                            candidate.unlink()
+                        else:
+                            dest.parent.mkdir(parents=True, exist_ok=True)
+                            shutil.move(str(candidate), str(dest))
+                        moved_pdfs.append((rel, rejected_rel, old_rec))
+                        print(
+                            f"Moved superseded revision: {rel} -> {rejected_rel}",
+                            file=sys.stderr,
+                        )
+                    continue
+                rejected_rel, dest, same_sha = _resolve_rejected_pdf_dest(
+                    resolved_target, candidate, date_tag
+                )
                 if candidate != dest:
-                    dest.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.move(str(candidate), str(dest))
-                    moved_pdfs.append((rel, rejected_rel))
-                    print(f"Moved deselected PDF: {rel} -> {rejected_rel}", file=sys.stderr)
+                    if same_sha:
+                        candidate.unlink()
+                    else:
+                        dest.parent.mkdir(parents=True, exist_ok=True)
+                        shutil.move(str(candidate), str(dest))
+                    moved_pdfs.append((rel, rejected_rel, old_rec))
+                    label = "Moved deselected PDF" if is_deselected else "Moved superseded PDF"
+                    print(f"{label}: {rel} -> {rejected_rel}", file=sys.stderr)
             else:
                 candidate.unlink()
                 print(f"Pruned removed file: {rel}", file=sys.stderr)
@@ -737,6 +839,7 @@ def update_project_materials(
         materials_by_id,
         standards_by_id,
         moved_pdfs=moved_pdfs,
+        removed_paths=removed_manifest_paths,
     )
 
     updated_utc = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -845,6 +948,11 @@ def main(argv: list[str] | None = None) -> int:
             parser.error("--init-git cannot be combined with --update-materials.")
         if not (selected_materials is not None or selected_standards is not None or args.clear):
             parser.error("--update-materials requires --materials, --all-materials, --standards, or --clear.")
+        if not args.clear:
+            if args.materials is not None and len(args.materials) == 0:
+                parser.error("--materials needs at least one ID; use --clear to empty the lock.")
+            if args.standards is not None and len(args.standards) == 0:
+                parser.error("--standards needs at least one ID; use --clear to empty the lock.")
         try:
             lock_payload = update_project_materials(
                 target=args.target.resolve(),

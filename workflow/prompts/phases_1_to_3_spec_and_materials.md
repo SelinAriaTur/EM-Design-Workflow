@@ -165,7 +165,7 @@ Important Stage 3 Boundary: Motor sizing (L_d, L_q, psi_f) has NOT been executed
 # Prompt 3.2: Antigravity - Write & Validate Frozen SI Config (Schema v2.3)
 Strict Source Precedence: 1. docs/Baseline_Requirements_Master.md 2. Active docs/references/{regulations,assumptions}/ 3. Active docs/references/datasheets/ (ignore docs/references/rejected/).
 
-Write config/design_requirements.json directly on disk following the Schema v2.3 contract below (additionalProperties: false) and immediately validate it against config/design_requirements.schema.json and src/config_loader.py (pytest tests/test_config_loader.py). All numeric values MUST be raw SI units (m, kg, s, A, T, Pa, K/degC, W, Hz, Ohm*m).
+Write config/design_requirements.json directly on disk following the Schema v2.3 contract below (additionalProperties: false) and immediately validate it against config/design_requirements.schema.json and src/config_loader.py (python3 -m pytest). All numeric values MUST be raw SI units (m, kg, s, A, T, Pa, K/degC, W, Hz, Ohm*m).
 Use amplitude-invariant Park peak currents (i_d_pk_a, i_q_pk_a) and SVPWM-normalized modulation index (V_ll_pk = m_i * V_dc, linear max 1.0, six-step ceiling 1.1027).
 
 Include these 12 required top-level keys (plus optional "library_provenance" and optional v2.3 multi-physics fields):

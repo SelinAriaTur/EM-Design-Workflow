@@ -29,7 +29,7 @@ Use this checklist at every phase boundary for **radial-flux permanent magnet sy
 ## Gate 3 — Approve Frozen SI Contract (v2.3), Material Snapshot & Sweep Ranges (End of Stage 3)
 - [ ] Demagnetization & Fault Test Matrix defined using **amplitude-invariant Park peak currents** (`i_d_pk_a`, `i_q_pk_a`), tagging hot AND cold-soak (`t_ambient_min_c`) short circuits (`CASE-04` / `CASE-04_COLD` / `CASE-05` / `CASE-05_COLD` / `CASE-07` / `CASE-07_COLD`) as `solve_transient_ode`.
 - [ ] Reference corpus hygiene audit completed: only active specs/datasheets remain in `docs/references/{regulations,datasheets,assumptions}/` and discarded alternatives sit in `docs/references/rejected/`.
-- [ ] `config/design_requirements.json` written directly in **raw SI units** and validated against `config/design_requirements.schema.json` (v2.3, 12 required keys, `additionalProperties: false`) and `src/config_loader.py` (`pytest tests/test_config_loader.py`).
+- [ ] `config/design_requirements.json` written directly in **raw SI units** and validated against `config/design_requirements.schema.json` (v2.3, 12 required keys, `additionalProperties: false`) and `src/config_loader.py` (`python3 -m pytest`).
 - [ ] Every `null` entry in `open_parameters_for_sweep` verified as an intentional optimization variable.
 - [ ] Upstream `EM-Design-Workflow` material CSVs & PDFs locked in `library_lock.json` (Git commit SHA + SHA-256 checksums) and committed to Git.
 
