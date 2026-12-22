@@ -1,0 +1,1509 @@
+"""End-to-end integration tests for scripts/init_project.py and templates/project_scaffold/."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+INIT_SCRIPT = REPO_ROOT / "scripts" / "init_project.py"
+_REQUIRES_GIT_CHECKOUT = pytest.mark.skipif(
+    not (REPO_ROOT / ".git").exists(),
+    reason="requires a git checkout",
+)
+
+
+def test_list_catalog_cli() -> None:
+    res = subprocess.run(
+        [sys.executable, str(INIT_SCRIPT), "--list-catalog"],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode == 0
+    assert "vac_vacodur_49" in res.stdout
+    assert "arnold_recoma_35e" in res.stdout
+    assert "toray_t1000g" in res.stdout
+
+
+def test_unknown_material_rejected(tmp_path: Path) -> None:
+    target = tmp_path / "bad_project"
+    res = subprocess.run(
+        [
+            sys.executable,
+            str(INIT_SCRIPT),
+            "--target",
+            str(target),
+            "--project-name",
+            "Bad_Project",
+            "--materials",
+            "nonexistent_grade_xyz",
+            "--allow-dirty",
+        ],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode != 0
+    assert "Unknown material ID" in res.stderr
+    assert not target.exists()
+
+
+def test_wanted_material_rejected(tmp_path: Path) -> None:
+    target = tmp_path / "wanted_project"
+    res = subprocess.run(
+        [
+            sys.executable,
+            str(INIT_SCRIPT),
+            "--target",
+            str(target),
+            "--project-name",
+            "Wanted_Project",
+            "--materials",
+            "carpenter_hiperco_50",
+            "--allow-dirty",
+        ],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode != 0
+    assert "status='wanted'" in res.stderr
+    assert not target.exists()
+
+
+@pytest.mark.slow
+def test_bootstrap_and_run_downstream_pytest(tmp_path: Path) -> None:
+    import yaml
+
+    catalog = yaml.safe_load((REPO_ROOT / "data" / "materials" / "catalog.yaml").read_text(encoding="utf-8"))
+    standards_entries = catalog.get("standards_and_regs") or []
+    std_ids = [standards_entries[0]["id"]] if standards_entries else []
+
+    target = tmp_path / "demo_pmsm"
+    cmd = [
+        sys.executable,
+        str(INIT_SCRIPT),
+        "--target",
+        str(target),
+        "--project-name",
+        "Demo_Halbach_PMSM",
+        "--materials",
+        "vac_vacodur_49",
+        "arnold_recoma_35e",
+        "toray_t1000g",
+        "--allow-dirty",
+    ]
+    if std_ids:
+        cmd.extend(["--standards", *std_ids])
+    res = subprocess.run(
+        cmd,
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode == 0, res.stderr
+
+    # Verify key scaffold & snapshotted files
+    assert (target / "AGENTS.md").is_file()
+    assert (target / "SKILL.md").is_file()
+    assert (target / "docs" / "Baseline_Requirements_Master.md").is_file()
+    assert "Demo_Halbach_PMSM" in (target / "docs" / "Baseline_Requirements_Master.md").read_text(
+        encoding="utf-8"
+    )
+    assert (target / "docs" / "Design_Deliverables_Report_Template.md").is_file()
+    assert "Demo_Halbach_PMSM" in (target / "docs" / "Design_Deliverables_Report_Template.md").read_text(
+        encoding="utf-8"
+    )
+    assert (target / "docs" / "DECISION_GATES.md").is_file()
+    assert (target / "data" / "materials" / "vac_vacodur49_bh.csv").is_file()
+    assert (target / "data" / "materials" / "vac_vacodur49_core_loss.csv").is_file()
+    assert (target / "data" / "materials" / "arnold_recoma35e_demag.csv").is_file()
+
+    lock_data = json.loads((target / "library_lock.json").read_text(encoding="utf-8"))
+    assert lock_data["project_name"] == "Demo_Halbach_PMSM"
+    assert lock_data["upstream_repo"] == "EM-Design-Workflow"
+
+    expected_pdf_rels = [
+        "datasheets/laminations/VAC_VACODUR-49.pdf",
+        "datasheets/laminations/VAC_VACOFLUX-VACODUR_CoFe-Brochure.pdf",
+        "datasheets/magnets/Arnold_RECOMA-35E_Sm2Co17.pdf",
+        "datasheets/sleeves/Toray_TORAYCA-T1000G_CFRP.pdf",
+    ]
+    if standards_entries:
+        expected_pdf_rels.append(standards_entries[0]["source_pdf"])
+    link_only_sources = {item["source_path"] for item in lock_data.get("link_only_pdfs", [])}
+    std_pdf_rels = {entry["source_pdf"] for entry in standards_entries}
+    for rel_pdf in expected_pdf_rels:
+        subdir = "regulations" if rel_pdf in std_pdf_rels else "datasheets"
+        if (REPO_ROOT / rel_pdf).is_file():
+            assert (target / "docs" / "references" / subdir / Path(rel_pdf).name).is_file()
+        else:
+            assert rel_pdf in link_only_sources
+
+    assert len(lock_data["files"]) >= 3
+    assert len(lock_data["files"]) + len(lock_data.get("link_only_pdfs", [])) >= 7
+
+    # Run pytest directly inside the bootstrapped downstream project
+    downstream_pytest = subprocess.run(
+        [sys.executable, "-m", "pytest", "-v"],
+        cwd=target,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert downstream_pytest.returncode == 0, (
+        downstream_pytest.stdout + "\n" + downstream_pytest.stderr
+    )
+
+    # Verify tampering with a snapshotted CSV triggers verify_library_lock failure
+    csv_path = target / "data" / "materials" / "vac_vacodur49_bh.csv"
+    csv_path.write_text(csv_path.read_text(encoding="utf-8") + "\n", encoding="utf-8")
+    tamper_check = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "from src.materials.helpers import verify_library_lock; errs = verify_library_lock('.'); assert errs, 'Expected mismatch'; print(errs[0])",
+        ],
+        cwd=target,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert tamper_check.returncode == 0, tamper_check.stderr
+    assert "SHA-256 mismatch" in tamper_check.stdout
+
+
+def test_bootstrap_excludes_cache_directories_and_files(tmp_path: Path, monkeypatch) -> None:
+    """N8b: Bootstrapping must never copy __pycache__, .pytest_cache, .DS_Store, or *.pyc from the scaffold."""
+    import shutil
+    import scripts.init_project as init_mod
+
+    scaffold_copy = tmp_path / "scaffold_copy"
+    shutil.copytree(init_mod.SCAFFOLD_DIR, scaffold_copy)
+    # Plant cache/system artifacts in the temp copy (never in the real scaffold)
+    pycache = scaffold_copy / "src" / "__pycache__"
+    pycache.mkdir(parents=True, exist_ok=True)
+    (pycache / "x.pyc").write_bytes(b"\x00\x00")
+    pytest_cache = scaffold_copy / ".pytest_cache"
+    pytest_cache.mkdir(parents=True, exist_ok=True)
+    (pytest_cache / "README.md").write_text("cache", encoding="utf-8")
+    (scaffold_copy / ".DS_Store").write_bytes(b"DS")
+
+    monkeypatch.setattr(init_mod, "SCAFFOLD_DIR", scaffold_copy)
+    target = tmp_path / "clean_pmsm"
+    init_mod.bootstrap_project(
+        target=target,
+        project_name="Clean_Cache_Check",
+        material_ids=["vac_vacodur_49"],
+        standard_ids=[],
+        allow_dirty=True,
+    )
+    forbidden = [
+        p
+        for p in target.rglob("*")
+        if p.name in {"__pycache__", ".pytest_cache", ".DS_Store"} or p.suffix == ".pyc"
+    ]
+    assert forbidden == [], f"Cache/system artifacts copied into target: {forbidden}"
+    for sub in ("regulations", "datasheets", "assumptions", "rejected"):
+        assert (target / "docs" / "references" / sub).is_dir()
+    assert (target / "data" / "materials").is_dir()
+    assert (target / ".antigravity" / "skills").is_dir()
+
+
+def test_scaffold_files_hashed_and_drift_reported_informationally(tmp_path: Path) -> None:
+    """F8: library_lock.json hashes scaffold_files separately; downstream edits report drift without failing strict lock."""
+    target = tmp_path / "drift_pmsm"
+    res = subprocess.run(
+        [
+            sys.executable,
+            str(INIT_SCRIPT),
+            "--target",
+            str(target),
+            "--project-name",
+            "Drift_Check",
+            "--materials",
+            "vac_vacodur_49",
+            "--allow-dirty",
+        ],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode == 0, res.stderr
+    lock_data = json.loads((target / "library_lock.json").read_text(encoding="utf-8"))
+    scaffold_paths = {e["target_path"] for e in lock_data.get("scaffold_files", [])}
+    assert "src/config_loader.py" in scaffold_paths
+    assert "docs/DECISION_GATES.md" in scaffold_paths
+    assert "docs/Baseline_Requirements_Master.md" in scaffold_paths
+
+    # Modify a downstream src file -> verify_library_lock still passes, check_scaffold_drift reports it
+    loader = target / "src" / "config_loader.py"
+    loader.write_text(loader.read_text(encoding="utf-8") + "\n# local edit\n", encoding="utf-8")
+    chk = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            (
+                "from src.materials.helpers import verify_library_lock, check_scaffold_drift; "
+                "assert verify_library_lock('.') == []; "
+                "drift = check_scaffold_drift('.'); "
+                "assert any('src/config_loader.py' in d for d in drift), drift"
+            ),
+        ],
+        cwd=target,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert chk.returncode == 0, chk.stderr
+
+
+def test_dirty_upstream_refused_unless_allow_dirty(tmp_path: Path, monkeypatch) -> None:
+    """F8/N1: bootstrap_project refuses a dirty upstream (listing dirty paths) unless allow_dirty=True."""
+    import scripts.init_project as init_mod
+
+    monkeypatch.setattr(init_mod, "_git_metadata", lambda: ("deadbeef", True, ["templates/foo.py"]))
+    with pytest.raises(RuntimeError, match=r"templates/foo\.py.*--allow-dirty"):
+        init_mod.bootstrap_project(
+            target=tmp_path / "blocked",
+            project_name="Dirty_Test",
+            material_ids=["vac_vacodur_49"],
+            standard_ids=[],
+            allow_dirty=False,
+        )
+
+
+@_REQUIRES_GIT_CHECKOUT
+def test_dirty_check_scopes_untracked_to_bootstrap_inputs_and_lists_paths(tmp_path: Path) -> None:
+    """N1: untracked root note passes cleanly; untracked bootstrap-input or modified tracked file fails with paths."""
+    import shutil
+    import scripts.init_project as init_mod
+
+    repo_copy = tmp_path / "upstream_copy"
+    raw = subprocess.check_output(["git", "ls-files", "-z"], cwd=REPO_ROOT)
+    for rel_b in raw.split(b"\x00"):
+        if not rel_b:
+            continue
+        rel = rel_b.decode("utf-8")
+        src = REPO_ROOT / rel
+        if src.is_file():
+            dst = repo_copy / rel
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, dst)
+
+    subprocess.run(["git", "init", "-q", "-b", "main"], cwd=repo_copy, check=True)
+    subprocess.run(["git", "add", "-A"], cwd=repo_copy, check=True)
+    subprocess.run(
+        ["git", "-c", "user.name=Test", "-c", "user.email=test@local", "commit", "-qm", "snap"],
+        cwd=repo_copy,
+        check=True,
+    )
+
+    # 1. Untracked note at repo root -> allowed cleanly without --allow-dirty
+    (repo_copy / "UNTRACKED_NOTE.md").write_text("local note", encoding="utf-8")
+    ds1 = tmp_path / "ds_root_note"
+    res1 = subprocess.run(
+        [
+            sys.executable,
+            "scripts/init_project.py",
+            "--target",
+            str(ds1),
+            "--project-name",
+            "Root_Note_Ok",
+            "--materials",
+            "vac_vacodur_49",
+        ],
+        cwd=repo_copy,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res1.returncode == 0, res1.stderr
+    lock1 = json.loads((ds1 / "library_lock.json").read_text(encoding="utf-8"))
+    assert lock1["upstream_dirty"] is False
+    assert lock1["upstream_dirty_paths"] == []
+
+    # 2. Untracked file under templates/ -> refused, error names the offending path
+    stray = repo_copy / "templates" / "stray_untracked.txt"
+    stray.write_text("stray", encoding="utf-8")
+    ds2 = tmp_path / "ds_templates_blocked"
+    res2 = subprocess.run(
+        [
+            sys.executable,
+            "scripts/init_project.py",
+            "--target",
+            str(ds2),
+            "--project-name",
+            "Stray_Blocked",
+            "--materials",
+            "vac_vacodur_49",
+        ],
+        cwd=repo_copy,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res2.returncode != 0
+    assert "templates/stray_untracked.txt" in res2.stderr
+    stray.unlink()
+
+    # 3. Modified tracked file -> refused with path; --allow-dirty records path in library_lock.json
+    readme = repo_copy / "README.md"
+    readme.write_text(readme.read_text(encoding="utf-8") + "\n# dirty\n", encoding="utf-8")
+    ds3 = tmp_path / "ds_tracked_dirty"
+    res3 = subprocess.run(
+        [
+            sys.executable,
+            "scripts/init_project.py",
+            "--target",
+            str(ds3),
+            "--project-name",
+            "Tracked_Blocked",
+            "--materials",
+            "vac_vacodur_49",
+        ],
+        cwd=repo_copy,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res3.returncode != 0
+    assert "README.md" in res3.stderr
+
+    res3_allow = subprocess.run(
+        [
+            sys.executable,
+            "scripts/init_project.py",
+            "--target",
+            str(ds3),
+            "--project-name",
+            "Tracked_Allowed",
+            "--materials",
+            "vac_vacodur_49",
+            "--allow-dirty",
+        ],
+        cwd=repo_copy,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res3_allow.returncode == 0, res3_allow.stderr
+    lock3 = json.loads((ds3 / "library_lock.json").read_text(encoding="utf-8"))
+    assert lock3["upstream_dirty"] is True
+    assert "README.md" in lock3["upstream_dirty_paths"]
+    _ = init_mod  # keep import validated
+
+
+def test_force_refuses_unsafe_targets_and_non_bootstrapped_dirs(tmp_path: Path) -> None:
+    """F9: --force refuses REPO_ROOT, its ancestors/subpaths, home, /, and any dir without a valid library_lock.json."""
+    import scripts.init_project as init_mod
+
+    for forbidden in (REPO_ROOT, REPO_ROOT / "sub_inside", REPO_ROOT.parent, Path.home(), Path("/")):
+        with pytest.raises(ValueError, match="Refusing"):
+            init_mod._validate_target_path(forbidden, force=True)
+
+    # Arbitrary existing directory without library_lock.json must be refused (and untouched)
+    non_bootstrap_dir = tmp_path / "unrelated_folder"
+    non_bootstrap_dir.mkdir()
+    marker = non_bootstrap_dir / "keep.txt"
+    marker.write_text("do not delete", encoding="utf-8")
+    with pytest.raises(ValueError, match="no prior library_lock.json"):
+        init_mod.bootstrap_project(
+            target=non_bootstrap_dir,
+            project_name="Should_Fail",
+            material_ids=["vac_vacodur_49"],
+            standard_ids=[],
+            force=True,
+            allow_dirty=True,
+        )
+    assert marker.is_file()
+
+    # Directory with foreign library_lock.json must also be refused
+    foreign_dir = tmp_path / "foreign_lock_dir"
+    foreign_dir.mkdir()
+    (foreign_dir / "library_lock.json").write_text(json.dumps({"upstream_repo": "OtherRepo"}), encoding="utf-8")
+    with pytest.raises(ValueError, match="not from EM-Design-Workflow"):
+        init_mod._validate_target_path(foreign_dir, force=True)
+
+    # Directory previously bootstrapped by EM-Design-Workflow IS allowed with --force
+    valid_dir = tmp_path / "prior_bootstrap"
+    init_mod.bootstrap_project(
+        target=valid_dir,
+        project_name="First_Run",
+        material_ids=["vac_vacodur_49"],
+        standard_ids=[],
+        allow_dirty=True,
+    )
+    init_mod.bootstrap_project(
+        target=valid_dir,
+        project_name="Second_Run",
+        material_ids=["vac_vacodur_49"],
+        standard_ids=[],
+        force=True,
+        allow_dirty=True,
+    )
+    lock_after = json.loads((valid_dir / "library_lock.json").read_text(encoding="utf-8"))
+    assert lock_after["project_name"] == "Second_Run"
+
+
+def test_force_overwrite_restores_backup_if_staging_rename_fails(tmp_path: Path, monkeypatch) -> None:
+    """N8a: If staging.rename(target) fails during --force, prior project is restored intact."""
+    import scripts.init_project as init_mod
+
+    target = tmp_path / "existing_project"
+    init_mod.bootstrap_project(
+        target=target,
+        project_name="Original_Project",
+        material_ids=["vac_vacodur_49"],
+        standard_ids=[],
+        allow_dirty=True,
+    )
+    orig_lock = (target / "library_lock.json").read_text(encoding="utf-8")
+
+    real_rename = Path.rename
+
+    def _fail_staging_rename(self: Path, dest: Path) -> Path:
+        if ".staging." in self.name and dest == target:
+            raise OSError("Simulated rename failure")
+        return real_rename(self, dest)
+
+    monkeypatch.setattr(Path, "rename", _fail_staging_rename)
+    with pytest.raises(OSError, match="Simulated rename failure"):
+        init_mod.bootstrap_project(
+            target=target,
+            project_name="Replacement_Project",
+            material_ids=["vac_vacodur_49"],
+            standard_ids=[],
+            force=True,
+            allow_dirty=True,
+        )
+
+    assert target.is_dir()
+    assert (target / "library_lock.json").read_text(encoding="utf-8") == orig_lock
+    # Also confirm no leftover staging/backup sibling directories remain
+    leftovers = [p for p in tmp_path.iterdir() if p != target]
+    assert leftovers == []
+
+
+@_REQUIRES_GIT_CHECKOUT
+def test_bootstrap_excludes_gitignored_and_untracked_scaffold_files(tmp_path: Path) -> None:
+    """M3: Bootstrapping copies only git ls-files under templates/project_scaffold, never gitignored/untracked files."""
+    import shutil
+
+    repo_copy = tmp_path / "upstream_copy"
+    raw = subprocess.check_output(["git", "ls-files", "-z"], cwd=REPO_ROOT)
+    for rel_b in raw.split(b"\x00"):
+        if not rel_b:
+            continue
+        rel = rel_b.decode("utf-8")
+        src = REPO_ROOT / rel
+        if src.is_file():
+            dst = repo_copy / rel
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, dst)
+
+    subprocess.run(["git", "init", "-q", "-b", "main"], cwd=repo_copy, check=True)
+    subprocess.run(["git", "add", "-A"], cwd=repo_copy, check=True)
+    subprocess.run(
+        ["git", "-c", "user.name=Test", "-c", "user.email=test@local", "commit", "-qm", "snap"],
+        cwd=repo_copy,
+        check=True,
+    )
+
+    scaffold_copy = repo_copy / "templates" / "project_scaffold"
+    planted_rels = (
+        "confidential/x.txt",
+        ".venv/pyvenv.cfg",
+        "run.log",
+        ".vscode/settings.json",
+        "untracked_stray.txt",
+    )
+    for rel in planted_rels:
+        p = scaffold_copy / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text("do not leak", encoding="utf-8")
+
+    ds = tmp_path / "ds_clean_scaffold"
+    res = subprocess.run(
+        [
+            sys.executable,
+            "scripts/init_project.py",
+            "--target",
+            str(ds),
+            "--project-name",
+            "No_Leak_Check",
+            "--materials",
+            "vac_vacodur_49",
+            "--allow-dirty",
+        ],
+        cwd=repo_copy,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode == 0, res.stderr
+
+    lock_data = json.loads((ds / "library_lock.json").read_text(encoding="utf-8"))
+    assert lock_data.get("scaffold_copy_mode") == "git_ls_files"
+    hashed_paths = {e["target_path"] for e in lock_data.get("scaffold_files", [])}
+    for rel in planted_rels:
+        assert not (ds / rel).exists(), f"Leaked into target: {rel}"
+        assert rel not in hashed_paths, f"Leaked into scaffold_files: {rel}"
+
+
+def test_bootstrap_git_unavailable_requires_allow_dirty_and_records_copytree_fallback(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """M3: When git is unavailable, bootstrap refuses without --allow-dirty and records copytree_fallback with it."""
+    import scripts.init_project as init_mod
+
+    def _no_git(*_args, **_kwargs):
+        raise FileNotFoundError("git executable not found")
+
+    monkeypatch.setattr(init_mod.subprocess, "check_output", _no_git)
+    with pytest.raises(RuntimeError):
+        init_mod.bootstrap_project(
+            target=tmp_path / "blocked_no_git",
+            project_name="No_Git_Blocked",
+            material_ids=["vac_vacodur_49"],
+            standard_ids=[],
+            allow_dirty=False,
+        )
+
+    ok_target = tmp_path / "fallback_no_git"
+    lock_payload = init_mod.bootstrap_project(
+        target=ok_target,
+        project_name="No_Git_Fallback",
+        material_ids=["vac_vacodur_49"],
+        standard_ids=[],
+        allow_dirty=True,
+    )
+    assert lock_payload["upstream_commit_sha"] == "UNKNOWN"
+    assert lock_payload["scaffold_copy_mode"] == "copytree_fallback"
+
+
+@_REQUIRES_GIT_CHECKOUT
+def test_bootstrap_records_both_hashes_and_warns_on_revised_pdf(tmp_path: Path) -> None:
+    """R1: If a copied PDF's hash differs from datasheet_links.yaml, record expected+actual hashes and warn."""
+    import hashlib
+    import shutil
+    import yaml
+
+    repo_copy = tmp_path / "upstream_copy"
+    raw = subprocess.check_output(["git", "ls-files", "-z"], cwd=REPO_ROOT)
+    for rel_b in raw.split(b"\x00"):
+        if not rel_b:
+            continue
+        rel = rel_b.decode("utf-8")
+        src = REPO_ROOT / rel
+        if src.is_file():
+            dst = repo_copy / rel
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, dst)
+
+    subprocess.run(["git", "init", "-q", "-b", "main"], cwd=repo_copy, check=True)
+    subprocess.run(["git", "add", "-A"], cwd=repo_copy, check=True)
+    subprocess.run(
+        ["git", "-c", "user.name=Test", "-c", "user.email=test@local", "commit", "-qm", "snap"],
+        cwd=repo_copy,
+        check=True,
+    )
+
+    rel_pdf = "datasheets/mechanical_and_ancillaries/Henkel_Loctite-EA-9497_TDS.pdf"
+    links_list = yaml.safe_load((repo_copy / "datasheets" / "datasheet_links.yaml").read_text(encoding="utf-8"))
+    loctite_entry = next(item for item in links_list if item["path"] == rel_pdf)
+    expected_sha = loctite_entry["sha256"]
+
+    revised_payload = b"%PDF-1.4\n" + b"R" * 2048
+    actual_sha = hashlib.sha256(revised_payload).hexdigest()
+    assert actual_sha != expected_sha
+    pdf_dest = repo_copy / rel_pdf
+    pdf_dest.parent.mkdir(parents=True, exist_ok=True)
+    pdf_dest.write_bytes(revised_payload)
+
+    ds = tmp_path / "ds_revised_pdf"
+    res = subprocess.run(
+        [
+            sys.executable,
+            "scripts/init_project.py",
+            "--target",
+            str(ds),
+            "--project-name",
+            "Revised_PDF_Check",
+            "--materials",
+            "henkel_loctite_ea9497",
+            "--allow-dirty",
+        ],
+        cwd=repo_copy,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode == 0, res.stderr
+    assert f"WARNING: {rel_pdf} differs from the revision the catalog and CSVs were digitized from" in res.stderr
+    assert expected_sha in res.stderr
+    if loctite_entry.get("note"):
+        assert loctite_entry["note"] in res.stderr
+
+    lock_data = json.loads((ds / "library_lock.json").read_text(encoding="utf-8"))
+    pdf_records = [f for f in lock_data["files"] if f["source_path"] == rel_pdf]
+    assert len(pdf_records) == 1
+    rec = pdf_records[0]
+    assert rec["expected_sha256"] == expected_sha
+    assert rec["actual_sha256"] == actual_sha
+    assert rec["sha256"] == actual_sha
+
+    lock_chk = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "from src.materials.helpers import verify_library_lock; assert verify_library_lock('.') == []",
+        ],
+        cwd=ds,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert lock_chk.returncode == 0, lock_chk.stderr
+
+
+def test_bootstrap_all_materials_flag_and_gitignore(tmp_path: Path) -> None:
+    """--all-materials selects all acquired entries, rejects combining with --materials, ships .gitignore, and records PDF URL/access."""
+    import yaml
+
+    bad_target = tmp_path / "bad_combo"
+    bad_res = subprocess.run(
+        [
+            sys.executable,
+            str(INIT_SCRIPT),
+            "--target",
+            str(bad_target),
+            "--project-name",
+            "Bad_Combo",
+            "--all-materials",
+            "--materials",
+            "vac_vacodur_49",
+            "--allow-dirty",
+        ],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert bad_res.returncode != 0
+    assert "--all-materials cannot be combined" in bad_res.stderr
+    assert not bad_target.exists()
+
+    catalog = yaml.safe_load((REPO_ROOT / "data" / "materials" / "catalog.yaml").read_text(encoding="utf-8"))
+    expected_acquired = sorted(
+        entry["id"]
+        for entries in (catalog.get("materials") or {}).values()
+        for entry in (entries or [])
+        if entry.get("status") != "wanted"
+    )
+    expected_wanted = {
+        entry["id"]
+        for entries in (catalog.get("materials") or {}).values()
+        for entry in (entries or [])
+        if entry.get("status") == "wanted"
+    }
+
+    target = tmp_path / "all_mats_check"
+    res = subprocess.run(
+        [
+            sys.executable,
+            str(INIT_SCRIPT),
+            "--target",
+            str(target),
+            "--project-name",
+            "All_Mats_Check",
+            "--all-materials",
+            "--allow-dirty",
+        ],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode == 0, res.stderr
+
+    gitignore = target / ".gitignore"
+    assert gitignore.is_file()
+    assert "docs/references/**/*.pdf" in gitignore.read_text(encoding="utf-8")
+
+    lock_data = json.loads((target / "library_lock.json").read_text(encoding="utf-8"))
+    assert lock_data["selected_materials"] == expected_acquired
+    assert expected_wanted.isdisjoint(lock_data["selected_materials"])
+
+    pdf_entries = [entry for entry in lock_data["files"] if entry.get("origin", "").startswith("pdf:")]
+    for entry in pdf_entries:
+        assert "url" in entry, f"Missing url provenance in {entry}"
+        assert "access" in entry, f"Missing access provenance in {entry}"
+
+
+def test_verify_library_lock_handles_absent_gitignored_pdfs(tmp_path: Path) -> None:
+    """Absent gitignored PDFs pass default verify_library_lock(), fail with require_pdfs=True; missing CSVs always fail."""
+    target = tmp_path / "lock_pdf_check"
+    res = subprocess.run(
+        [
+            sys.executable,
+            str(INIT_SCRIPT),
+            "--target",
+            str(target),
+            "--project-name",
+            "Lock_PDF_Check",
+            "--materials",
+            "vac_vacodur_49",
+            "--allow-dirty",
+        ],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode == 0, res.stderr
+
+    lock_data = json.loads((target / "library_lock.json").read_text(encoding="utf-8"))
+    pdf_files = [entry["target_path"] for entry in lock_data["files"] if entry.get("origin", "").startswith("pdf:")]
+    csv_files = [entry["target_path"] for entry in lock_data["files"] if entry.get("origin", "").startswith("csv:")]
+    assert csv_files, "Expected at least one CSV for vac_vacodur_49"
+
+    if pdf_files:
+        (target / pdf_files[0]).unlink()
+        chk_default = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                "from src.materials.helpers import verify_library_lock; assert verify_library_lock('.') == []",
+            ],
+            cwd=target,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert chk_default.returncode == 0, chk_default.stderr
+
+        chk_strict = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                "from src.materials.helpers import verify_library_lock; errs = verify_library_lock('.', require_pdfs=True); assert any('Missing locked file:' in e for e in errs), errs",
+            ],
+            cwd=target,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert chk_strict.returncode == 0, chk_strict.stderr
+
+    # Missing CSV must ALWAYS fail even with default require_pdfs=False
+    (target / csv_files[0]).unlink()
+    chk_csv = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "from src.materials.helpers import verify_library_lock; errs = verify_library_lock('.'); assert any('Missing locked file:' in e for e in errs), errs",
+        ],
+        cwd=target,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert chk_csv.returncode == 0, chk_csv.stderr
+
+
+def test_day1_empty_bootstrap_and_update_materials(tmp_path: Path) -> None:
+    """Day-1 bootstrap with zero materials creates reference subdirs; --update-materials syncs without touching user files."""
+    target = tmp_path / "day1_pmsm"
+    boot = subprocess.run(
+        [
+            sys.executable,
+            str(INIT_SCRIPT),
+            "--target",
+            str(target),
+            "--project-name",
+            "Day1_PMSM",
+            "--allow-dirty",
+        ],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert boot.returncode == 0, boot.stderr
+    for sub in ("regulations", "datasheets", "assumptions", "rejected"):
+        assert (target / "docs" / "references" / sub).is_dir()
+        assert (target / "docs" / "references" / sub / ".gitkeep").is_file()
+    assert (target / "config" / "design_requirements.schema.json").is_file()
+
+    orig_lock = json.loads((target / "library_lock.json").read_text(encoding="utf-8"))
+    assert orig_lock["selected_materials"] == []
+    assert orig_lock["files"] == []
+    assert "config/design_requirements.schema.json" in {
+        e["target_path"] for e in orig_lock.get("scaffold_files", [])
+    }
+
+    # Verify default lock check passes on empty bootstrap
+    chk0 = subprocess.run(
+        [sys.executable, "-c", "from src.materials.helpers import verify_library_lock; assert verify_library_lock('.') == []"],
+        cwd=target,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert chk0.returncode == 0, chk0.stderr
+
+    # Write user-authored files that --update-materials must never overwrite
+    baseline_file = target / "docs" / "Baseline_Requirements_Master.md"
+    baseline_file.write_text("# Custom Baseline v1\n", encoding="utf-8")
+    req_file = target / "config" / "design_requirements.json"
+    req_file.write_text('{"custom": true}\n', encoding="utf-8")
+    assumption_file = target / "docs" / "references" / "assumptions" / "baseline_ress_spec.md"
+    assumption_file.write_text("# [Engineering Assumption — Gate 1]\n", encoding="utf-8")
+
+    upd = subprocess.run(
+        [
+            sys.executable,
+            str(INIT_SCRIPT),
+            "--target",
+            str(target),
+            "--update-materials",
+            "--materials",
+            "vac_vacodur_49",
+            "arnold_recoma_35e",
+            "--allow-dirty",
+        ],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert upd.returncode == 0, upd.stderr
+    assert (target / "data" / "materials" / "vac_vacodur49_bh.csv").is_file()
+    assert (target / "data" / "materials" / "arnold_recoma35e_demag.csv").is_file()
+
+    new_lock = json.loads((target / "library_lock.json").read_text(encoding="utf-8"))
+    link_only_sources = {item["source_path"] for item in new_lock.get("link_only_pdfs", [])}
+    for rel_pdf in (
+        "datasheets/laminations/VAC_VACODUR-49.pdf",
+        "datasheets/magnets/Arnold_RECOMA-35E_Sm2Co17.pdf",
+    ):
+        if (REPO_ROOT / rel_pdf).is_file():
+            assert (target / "docs" / "references" / "datasheets" / Path(rel_pdf).name).is_file()
+        else:
+            assert rel_pdf in link_only_sources
+    assert "updated_utc" in new_lock
+    assert new_lock["project_name"] == "Day1_PMSM"
+    assert new_lock["created_utc"] == orig_lock["created_utc"]
+    assert new_lock["scaffold_files"] == orig_lock["scaffold_files"]
+    assert new_lock["selected_materials"] == ["vac_vacodur_49", "arnold_recoma_35e"]
+
+    chk1 = subprocess.run(
+        [sys.executable, "-c", "from src.materials.helpers import verify_library_lock; assert verify_library_lock('.') == []"],
+        cwd=target,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert chk1.returncode == 0, chk1.stderr
+
+    # Confirm user-authored files remain untouched
+    assert baseline_file.read_text(encoding="utf-8") == "# Custom Baseline v1\n"
+    assert req_file.read_text(encoding="utf-8") == '{"custom": true}\n'
+    assert assumption_file.read_text(encoding="utf-8") == "# [Engineering Assumption — Gate 1]\n"
+
+
+def test_update_materials_prunes_removed_and_respects_no_prune(tmp_path: Path) -> None:
+    """--update-materials prunes deselected locked files by default and keeps them when --no-prune is set."""
+    target = tmp_path / "prune_pmsm"
+    boot = subprocess.run(
+        [
+            sys.executable,
+            str(INIT_SCRIPT),
+            "--target",
+            str(target),
+            "--project-name",
+            "Prune_PMSM",
+            "--materials",
+            "vac_vacodur_49",
+            "arnold_recoma_35e",
+            "--allow-dirty",
+        ],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert boot.returncode == 0, boot.stderr
+    user_note = target / "docs" / "references" / "assumptions" / "notes.md"
+    user_note.write_text("keep me\n", encoding="utf-8")
+    recoma_csv = target / "data" / "materials" / "arnold_recoma35e_demag.csv"
+    assert recoma_csv.is_file()
+
+    # Prune arnold_recoma_35e
+    upd_prune = subprocess.run(
+        [
+            sys.executable,
+            str(INIT_SCRIPT),
+            "--target",
+            str(target),
+            "--update-materials",
+            "--materials",
+            "vac_vacodur_49",
+            "--allow-dirty",
+        ],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert upd_prune.returncode == 0, upd_prune.stderr
+    assert not recoma_csv.exists()
+    assert (target / "data" / "materials" / "vac_vacodur49_bh.csv").is_file()
+    assert user_note.is_file()
+
+    # Re-add arnold_recoma_35e, then drop with --no-prune
+    upd_readd = subprocess.run(
+        [
+            sys.executable,
+            str(INIT_SCRIPT),
+            "--target",
+            str(target),
+            "--update-materials",
+            "--materials",
+            "vac_vacodur_49",
+            "arnold_recoma_35e",
+            "--allow-dirty",
+        ],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert upd_readd.returncode == 0, upd_readd.stderr
+    assert recoma_csv.is_file()
+
+    upd_keep = subprocess.run(
+        [
+            sys.executable,
+            str(INIT_SCRIPT),
+            "--target",
+            str(target),
+            "--update-materials",
+            "--no-prune",
+            "--materials",
+            "vac_vacodur_49",
+            "--allow-dirty",
+        ],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert upd_keep.returncode == 0, upd_keep.stderr
+    assert recoma_csv.is_file()
+    lock_data = json.loads((target / "library_lock.json").read_text(encoding="utf-8"))
+    assert lock_data["selected_materials"] == ["vac_vacodur_49"]
+
+
+def test_update_materials_validation_errors(tmp_path: Path) -> None:
+    """Reject invalid --update-materials and --no-prune invocations."""
+    no_lock_dir = tmp_path / "plain_dir"
+    no_lock_dir.mkdir()
+    res_no_lock = subprocess.run(
+        [
+            sys.executable,
+            str(INIT_SCRIPT),
+            "--target",
+            str(no_lock_dir),
+            "--update-materials",
+            "--materials",
+            "vac_vacodur_49",
+            "--allow-dirty",
+        ],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res_no_lock.returncode != 0
+    assert "library_lock.json" in res_no_lock.stderr
+
+    res_force = subprocess.run(
+        [sys.executable, str(INIT_SCRIPT), "--target", str(no_lock_dir), "--update-materials", "--force"],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res_force.returncode != 0
+    assert "--force" in res_force.stderr
+
+    res_init_git = subprocess.run(
+        [sys.executable, str(INIT_SCRIPT), "--target", str(no_lock_dir), "--update-materials", "--init-git"],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res_init_git.returncode != 0
+    assert "--init-git" in res_init_git.stderr
+
+    res_no_prune_alone = subprocess.run(
+        [
+            sys.executable,
+            str(INIT_SCRIPT),
+            "--target",
+            str(tmp_path / "x"),
+            "--project-name",
+            "X",
+            "--no-prune",
+        ],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res_no_prune_alone.returncode != 0
+    assert "--no-prune" in res_no_prune_alone.stderr
+
+    target = tmp_path / "valid_proj"
+    boot = subprocess.run(
+        [
+            sys.executable,
+            str(INIT_SCRIPT),
+            "--target",
+            str(target),
+            "--project-name",
+            "Valid_Proj",
+            "--allow-dirty",
+        ],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert boot.returncode == 0, boot.stderr
+
+    res_wanted = subprocess.run(
+        [
+            sys.executable,
+            str(INIT_SCRIPT),
+            "--target",
+            str(target),
+            "--update-materials",
+            "--materials",
+            "carpenter_hiperco_50",
+            "--allow-dirty",
+        ],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res_wanted.returncode != 0
+    assert "status='wanted'" in res_wanted.stderr
+
+    # Seed a locked material so we can verify empty --update-materials never wipes it
+    seed = subprocess.run(
+        [
+            sys.executable,
+            str(INIT_SCRIPT),
+            "--target",
+            str(target),
+            "--update-materials",
+            "--materials",
+            "vac_vacodur_49",
+            "--allow-dirty",
+        ],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert seed.returncode == 0, seed.stderr
+    seeded_csv = target / "data" / "materials" / "vac_vacodur49_bh.csv"
+    assert seeded_csv.is_file()
+
+    res_empty = subprocess.run(
+        [sys.executable, str(INIT_SCRIPT), "--target", str(target), "--update-materials", "--allow-dirty"],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res_empty.returncode != 0
+    assert "--clear" in res_empty.stderr
+    assert seeded_csv.is_file()
+
+    res_clear_alone = subprocess.run(
+        [
+            sys.executable,
+            str(INIT_SCRIPT),
+            "--target",
+            str(tmp_path / "y"),
+            "--project-name",
+            "Y",
+            "--clear",
+        ],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res_clear_alone.returncode != 0
+    assert "--clear" in res_clear_alone.stderr
+
+    res_clear_combo = subprocess.run(
+        [
+            sys.executable,
+            str(INIT_SCRIPT),
+            "--target",
+            str(target),
+            "--update-materials",
+            "--clear",
+            "--materials",
+            "vac_vacodur_49",
+            "--allow-dirty",
+        ],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res_clear_combo.returncode != 0
+    assert "--clear" in res_clear_combo.stderr
+    assert seeded_csv.is_file()
+
+    res_clear_ok = subprocess.run(
+        [sys.executable, str(INIT_SCRIPT), "--target", str(target), "--update-materials", "--clear", "--allow-dirty"],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res_clear_ok.returncode == 0, res_clear_ok.stderr
+    assert not seeded_csv.exists()
+    cleared_lock = json.loads((target / "library_lock.json").read_text(encoding="utf-8"))
+    assert cleared_lock["selected_materials"] == []
+    assert cleared_lock["files"] == []
+
+
+def test_downstream_config_loader_validates_project_config(tmp_path: Path) -> None:
+    """Gate 3: downstream tests/test_config_loader.py must validate config/design_requirements.json when present."""
+    target = tmp_path / "gate3_cfg_check"
+    boot = subprocess.run(
+        [
+            sys.executable,
+            str(INIT_SCRIPT),
+            "--target",
+            str(target),
+            "--project-name",
+            "Gate3_Check",
+            "--allow-dirty",
+        ],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert boot.returncode == 0, boot.stderr
+
+    proj_cfg = target / "config" / "design_requirements.json"
+    example_cfg = target / "config" / "design_requirements.example.json"
+
+    # Before Gate 3 config is authored, both project config tests must explicitly SKIP (not pass silently)
+    pre = subprocess.run(
+        [sys.executable, "-m", "pytest", "tests/test_config_loader.py", "-rs"],
+        cwd=target,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert pre.returncode == 0, pre.stdout + "\n" + pre.stderr
+    assert "config/design_requirements.json not written yet (required at Gate 3)" in pre.stdout
+
+    proj_cfg.write_text(example_cfg.read_text(encoding="utf-8"), encoding="utf-8")
+
+    ok = subprocess.run(
+        [sys.executable, "-m", "pytest", "tests/test_config_loader.py", "-rs"],
+        cwd=target,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert ok.returncode == 0, ok.stdout + "\n" + ok.stderr
+
+    proj_cfg.write_text('{"invalid": true}\n', encoding="utf-8")
+    bad = subprocess.run(
+        [sys.executable, "-m", "pytest", "tests/test_config_loader.py", "-q"],
+        cwd=target,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert bad.returncode != 0
+    assert "test_project_config_loads_cleanly" in (bad.stdout + bad.stderr)
+
+
+@_REQUIRES_GIT_CHECKOUT
+def test_update_materials_preserves_link_only_pdf_and_moves_deselected_pdf_to_rejected(
+    tmp_path: Path,
+) -> None:
+    """A1: never prune PDFs moved to link_only_pdfs; move deselected PDFs to rejected/ and log to stderr."""
+    import shutil
+
+    repo_copy = tmp_path / "upstream_a1"
+    raw = subprocess.check_output(["git", "ls-files", "-z"], cwd=REPO_ROOT)
+    for rel_b in raw.split(b"\x00"):
+        if not rel_b:
+            continue
+        rel = rel_b.decode("utf-8")
+        src = REPO_ROOT / rel
+        if src.is_file():
+            dst = repo_copy / rel
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, dst)
+
+    subprocess.run(["git", "init", "-q", "-b", "main"], cwd=repo_copy, check=True)
+    subprocess.run(["git", "add", "-A"], cwd=repo_copy, check=True)
+    subprocess.run(
+        ["git", "-c", "user.name=Test", "-c", "user.email=test@local", "commit", "-qm", "snap"],
+        cwd=repo_copy,
+        check=True,
+    )
+
+    fake_pdf = repo_copy / "datasheets" / "laminations" / "TataSteel_Hi-Lite-NO10-1270N_010mm.pdf"
+    fake_pdf.parent.mkdir(parents=True, exist_ok=True)
+    fake_pdf.write_bytes(b"%PDF-1.4\n%fake\n" + b"0" * 1200)
+
+    ds = tmp_path / "ds_a1"
+    boot = subprocess.run(
+        [
+            sys.executable,
+            "scripts/init_project.py",
+            "--target",
+            str(ds),
+            "--project-name",
+            "A1_Test",
+            "--materials",
+            "tatasteel_no10_1270n",
+            "--allow-dirty",
+        ],
+        cwd=repo_copy,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert boot.returncode == 0, boot.stderr
+    ds_pdf = ds / "docs" / "references" / "datasheets" / "TataSteel_Hi-Lite-NO10-1270N_010mm.pdf"
+    assert ds_pdf.is_file()
+
+    # Delete upstream PDF so it becomes link-only on update -> downstream PDF MUST stay!
+    fake_pdf.unlink()
+    upd_keep = subprocess.run(
+        [
+            sys.executable,
+            "scripts/init_project.py",
+            "--target",
+            str(ds),
+            "--update-materials",
+            "--materials",
+            "tatasteel_no10_1270n",
+            "--allow-dirty",
+        ],
+        cwd=repo_copy,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert upd_keep.returncode == 0, upd_keep.stderr
+    assert ds_pdf.is_file(), "Link-only PDF of still-selected material must never be deleted"
+
+    # Deselect material -> PDF moves to rejected/ (not unlinked), CSV is pruned, stderr logs both
+    upd_deselect = subprocess.run(
+        [
+            sys.executable,
+            "scripts/init_project.py",
+            "--target",
+            str(ds),
+            "--update-materials",
+            "--materials",
+            "vac_vacodur_49",
+            "--allow-dirty",
+        ],
+        cwd=repo_copy,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert upd_deselect.returncode == 0, upd_deselect.stderr
+    assert not ds_pdf.exists()
+    rejected_pdf = ds / "docs" / "references" / "rejected" / "TataSteel_Hi-Lite-NO10-1270N_010mm.pdf"
+    assert rejected_pdf.is_file()
+    assert "docs/references/rejected/TataSteel_Hi-Lite-NO10-1270N_010mm.pdf" in upd_deselect.stderr
+    assert "Pruned removed file:" in upd_deselect.stderr
+
+    # A4: references_links.yaml tracks the moved rejected PDF and validator passes inside downstream project
+    import yaml
+
+    manifest = yaml.safe_load((ds / "docs" / "references" / "references_links.yaml").read_text(encoding="utf-8"))
+    manifest_paths = {item["path"] for item in manifest}
+    assert "docs/references/rejected/TataSteel_Hi-Lite-NO10-1270N_010mm.pdf" in manifest_paths
+    assert "docs/references/datasheets/TataSteel_Hi-Lite-NO10-1270N_010mm.pdf" not in manifest_paths
+    ref_chk = subprocess.run(
+        [sys.executable, "-m", "pytest", "tests/test_references_links.py", "-q"],
+        cwd=ds,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert ref_chk.returncode == 0, ref_chk.stdout + "\n" + ref_chk.stderr
+
+
+@_REQUIRES_GIT_CHECKOUT
+def test_update_materials_carries_over_omitted_flags_and_logs_removals(tmp_path: Path) -> None:
+    """A6b: omitting --standards carries over prior standards; passing --standards updates/removes with stderr log."""
+    import shutil
+    import yaml
+
+    repo_copy = tmp_path / "upstream_a6b"
+    raw = subprocess.check_output(["git", "ls-files", "-z"], cwd=REPO_ROOT)
+    for rel_b in raw.split(b"\x00"):
+        if not rel_b:
+            continue
+        rel = rel_b.decode("utf-8")
+        src = REPO_ROOT / rel
+        if src.is_file():
+            dst = repo_copy / rel
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, dst)
+
+    std_pdf = repo_copy / "standards_and_regs" / "Test_Standard_Ed1.pdf"
+    std_pdf.parent.mkdir(parents=True, exist_ok=True)
+    std_pdf.write_bytes(b"%PDF-1.4\n%std\n" + b"0" * 1200)
+
+    cat_path = repo_copy / "data" / "materials" / "catalog.yaml"
+    cat = yaml.safe_load(cat_path.read_text(encoding="utf-8"))
+    cat["standards_and_regs"] = [
+        {
+            "id": "test_std_1",
+            "title": "Test Standard Ed 1",
+            "source_pdf": "standards_and_regs/Test_Standard_Ed1.pdf",
+            "status": "pdf_ingested",
+        }
+    ]
+    cat_path.write_text(yaml.safe_dump(cat, sort_keys=False), encoding="utf-8")
+
+    subprocess.run(["git", "init", "-q", "-b", "main"], cwd=repo_copy, check=True)
+    subprocess.run(["git", "add", "-A"], cwd=repo_copy, check=True)
+    subprocess.run(
+        ["git", "-c", "user.name=Test", "-c", "user.email=test@local", "commit", "-qm", "snap"],
+        cwd=repo_copy,
+        check=True,
+    )
+
+    ds = tmp_path / "ds_a6b"
+    boot = subprocess.run(
+        [
+            sys.executable,
+            "scripts/init_project.py",
+            "--target",
+            str(ds),
+            "--project-name",
+            "A6b_Test",
+            "--materials",
+            "vac_vacodur_49",
+            "--standards",
+            "test_std_1",
+            "--allow-dirty",
+        ],
+        cwd=repo_copy,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert boot.returncode == 0, boot.stderr
+    std_dst = ds / "docs" / "references" / "regulations" / "Test_Standard_Ed1.pdf"
+    assert std_dst.is_file()
+
+    # Omit --standards -> test_std_1 MUST be carried over!
+    upd_mat_only = subprocess.run(
+        [
+            sys.executable,
+            "scripts/init_project.py",
+            "--target",
+            str(ds),
+            "--update-materials",
+            "--materials",
+            "arnold_recoma_35e",
+            "--allow-dirty",
+        ],
+        cwd=repo_copy,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert upd_mat_only.returncode == 0, upd_mat_only.stderr
+    assert "Removed material: vac_vacodur_49" in upd_mat_only.stderr
+    assert "Removed standard:" not in upd_mat_only.stderr
+    lock1 = json.loads((ds / "library_lock.json").read_text(encoding="utf-8"))
+    assert lock1["selected_materials"] == ["arnold_recoma_35e"]
+    assert lock1["selected_standards"] == ["test_std_1"]
+    assert std_dst.is_file()
+
+    # Explicitly pass empty --standards -> drops test_std_1, logs removal, moves PDF to rejected/
+    upd_drop_std = subprocess.run(
+        [
+            sys.executable,
+            "scripts/init_project.py",
+            "--target",
+            str(ds),
+            "--update-materials",
+            "--standards",
+            "--allow-dirty",
+        ],
+        cwd=repo_copy,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert upd_drop_std.returncode == 0, upd_drop_std.stderr
+    assert "Removed standard: test_std_1" in upd_drop_std.stderr
+    lock2 = json.loads((ds / "library_lock.json").read_text(encoding="utf-8"))
+    assert lock2["selected_materials"] == ["arnold_recoma_35e"]
+    assert lock2["selected_standards"] == []
+    assert not std_dst.exists()
+    assert (ds / "docs" / "references" / "rejected" / "Test_Standard_Ed1.pdf").is_file()
+
+    # --clear clears remaining materials and logs removal
+    upd_clear = subprocess.run(
+        [
+            sys.executable,
+            "scripts/init_project.py",
+            "--target",
+            str(ds),
+            "--update-materials",
+            "--clear",
+            "--allow-dirty",
+        ],
+        cwd=repo_copy,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert upd_clear.returncode == 0, upd_clear.stderr
+    assert "Removed material: arnold_recoma_35e" in upd_clear.stderr
+    lock3 = json.loads((ds / "library_lock.json").read_text(encoding="utf-8"))
+    assert lock3["selected_materials"] == []
+    assert lock3["selected_standards"] == []

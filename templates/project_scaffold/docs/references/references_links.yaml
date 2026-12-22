@@ -1,0 +1,18 @@
+# Downstream reference PDF provenance manifest for this project.
+#
+# Third-party PDFs under docs/references/ stay local on disk (gitignored via
+# `docs/references/**/*.pdf`), while folders (.gitkeep), assumption specs, and
+# this YAML manifest are Git-tracked. Update this file whenever a PDF is added,
+# replaced, or moved (including to docs/references/rejected/).
+#
+# Entry template:
+# - path: docs/references/regulations/<Issuer>_<Standard-ID>_<Edition>.pdf
+#   title: <Document title or product name>
+#   issuer: <Issuing body or supplier name>   # `supplier` is also accepted
+#   url: https://<official-domain>/...        # or null if licensed / on request
+#   access: public_direct                     # public_direct | public_page | registration | on_request | licensed | proprietary | unknown
+#   retrieved_on: "YYYY-MM-DD"                # or null if not yet downloaded
+#   revision: null                            # edition / revision / provenance note (or null)
+#   sha256: <64-char lowercase hex sha256>    # or null if not yet downloaded
+
+[]

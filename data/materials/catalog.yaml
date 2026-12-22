@@ -1,0 +1,1009 @@
+# Material & Datasheet Provenance Catalog
+# Every digitized SI CSV in data/materials/ MUST link back to a verified source PDF in datasheets/.
+# Status values: pdf_ingested | csv_digitized | verified_for_fea | wanted
+#
+# Digitization & Axis Provenance Conventions (DEC-029 / L2):
+#   1. B-H Origin Anchor: Every *_bh.csv includes a synthetic (H=0, B=0) origin anchor row for FEA spline
+#      interpolation stability; (0, 0) is an interpolation boundary, not a measured datasheet point.
+#   2. Core-Loss Flux Axis by Supplier (stored in column `b_peak_t` in raw SI Tesla):
+#      - Tata Steel / Surahammars Bruk (NO10-1270N, NO20-1350N): source tables are indexed by magnetic
+#        polarization J_peak (T); B_peak = J_peak + mu_0*H differs by <= 1.3% at 1.9 T (negligible < 1.5 T).
+#      - thyssenkrupp (powercore 020-130Y320): source tables are indexed by polarization J_peak (T).
+#      - JFE (Super Core / 20JNEH1200): source plots/tables explicitly label Magnetic flux density B (T).
+#      - VAC (VACODUR / VACOFLUX) and Aperam (AFK 502R): axis not labelled in source (tables list 1.5 T / 2.0 T);
+#        stored as `b_peak_t` (B - J = mu_0*H, negligible at these fields).
+#   3. Example Config CFRP Laminate Properties: `templates/project_scaffold/config/design_requirements.example.json`
+#      uses representative filament-wound T1000G/BMI laminate knockdown values (NOT bare fiber strand values
+#      from Toray_TORAYCA-T1000G_CFRP.pdf); downstream projects must replace with supplier coupon laminate data.
+
+schema_version: "1.0"
+units: "SI"
+
+materials:
+  laminations:
+    - id: vac_vacodur_49
+      supplier: Vacuumschmelze (VAC)
+      grade: VACODUR 49
+      alloy_family: Co-Fe (49% Co - 49% Fe - 2% V + Nb)
+      source_pdf: datasheets/laminations/VAC_VACODUR-49.pdf
+      supplemental_pdf: datasheets/laminations/VAC_VACOFLUX-VACODUR_CoFe-Brochure.pdf
+      status: csv_digitized
+      si_properties:
+        density_kg_m3: 8120.0
+        resistivity_ohm_m: 4.2e-7
+        thermal_conductivity_w_mk: 32.0
+        cte_per_k: 8.9e-6
+        saturation_polarization_t: 2.30
+        saturation_flux_density_40kam_t: 2.35
+        curie_temp_c: 950.0
+        yield_strength_mag_opt_pa: 2.10e8
+        yield_strength_mech_opt_pa: 3.90e8
+        youngs_modulus_mag_opt_pa: 2.00e11
+        youngs_modulus_mech_opt_pa: 2.50e11
+        coercivity_mag_opt_a_m: 50.0
+        coercivity_mech_opt_a_m: 110.0
+      curves:
+        bh_csv: data/materials/vac_vacodur49_bh.csv
+        core_loss_csv: data/materials/vac_vacodur49_core_loss.csv
+      gaps:
+        - "Low-field B-H knee (< 300 A/m) is digitized from CoFe Brochure p.8 Fig. 1 (Rp0.2 = 395 MPa, mechanically_optimized) at 20-200 A/m; magnetically_optimized low-field knee (< 300 A/m) is not plotted separately in brochure."
+        - "Strip core-loss table covers 0.15/0.20/0.35 mm up to 1000 Hz; 0.05/0.10 mm and >1000 Hz loss data not in datasheet."
+        - "Exact lamination stacking factor k_st depends on supplier coating/insulation spec."
+      notes: "Tabular core loss from VAC_VACODUR-49.pdf p.2; B-H combines CoFe Brochure p.8 Table + p.8 Fig. 1 vector knee (20-200 A/m for mechanically_optimized) + Bs=2.35 T at 40 kA/m."
+
+    - id: vac_vacoflux_48
+      supplier: Vacuumschmelze (VAC)
+      grade: VACOFLUX 48
+      alloy_family: Co-Fe (49% Fe - 49% Co - 2% V, ultra-thin low-loss)
+      source_pdf: datasheets/laminations/VAC_VACOFLUX-48.pdf
+      supplemental_pdf: datasheets/laminations/VAC_VACOFLUX-VACODUR_CoFe-Brochure.pdf
+      status: csv_digitized
+      si_properties:
+        density_kg_m3: 8120.0
+        resistivity_ohm_m: 4.2e-7
+        thermal_conductivity_w_mk: 33.0
+        cte_per_k: 9.7e-6
+        saturation_polarization_t: 2.30
+        saturation_flux_density_40kam_t: 2.35
+        curie_temp_c: 950.0
+        yield_strength_annealed_pa: 1.90e8
+        youngs_modulus_pa: 2.00e11
+        coercivity_typ_a_m: 35.0
+        max_rel_permeability: 21000
+      curves:
+        bh_csv: data/materials/vac_vacoflux48_bh.csv
+        core_loss_csv: data/materials/vac_vacoflux48_core_loss.csv
+      gaps:
+        - "Core-loss table stops at 1000 Hz; >1000 Hz loss points not tabulated in datasheet."
+        - "Exact lamination stacking factor k_st depends on supplier coating/insulation spec."
+        - "The 8-16 kA/m B-H segment has dB/dH = 0.995*mu0 (< mu0) due to two-decimal brochure rounding (2.29 T -> 2.30 T); retained verbatim without editing source data."
+        - "Source-data slope artefacts in B-H: Fig. 1-to-table stitch rises from 167*mu0 (250-300 A/m) to 207*mu0 (300-800 A/m), and 16-40 kA/m rises to 1.66*mu0 after the rounded 8-16 kA/m segment; retained verbatim—downstream FEA should smooth or monotonise nu(B^2) before Newton iteration."
+      notes: "Tabular core loss (0.05-0.35 mm, 50-1000 Hz) from VAC_VACOFLUX-48.pdf p.2; B-H combines verified p.8 Fig. 1 vector knee (20-250 A/m) + p.8 Table (300-16000 A/m) + Bs=2.35 T at 40 kA/m."
+
+    - id: vac_vacoflux_50
+      supplier: Vacuumschmelze (VAC)
+      grade: VACOFLUX 50
+      alloy_family: Co-Fe (49% Co - 49% Fe - 2% V)
+      source_pdf: datasheets/laminations/VAC_VACOFLUX-VACODUR_CoFe-Brochure.pdf
+      status: csv_digitized
+      si_properties:
+        density_kg_m3: 8120.0
+        resistivity_ohm_m: 4.2e-7
+        thermal_conductivity_w_mk: 30.0
+        cte_per_k: 9.4e-6
+        saturation_polarization_t: 2.30
+        saturation_flux_density_40kam_t: 2.35
+        curie_temp_c: 950.0
+        yield_strength_annealed_pa: 2.50e8
+        youngs_modulus_pa: 2.10e11
+        coercivity_typ_a_m: 50.0
+        max_rel_permeability: 15000
+      curves:
+        bh_csv: data/materials/vac_vacoflux50_bh.csv
+        core_loss_csv: data/materials/vac_vacoflux50_core_loss.csv
+      gaps:
+        - "Tabular 0.35 mm strip B-H starts at 300 A/m; core-loss table covers 0.35 mm up to 1000 Hz."
+      notes: "Tabular DC B-H (300-16000 A/m, p.8) + Bs=2.35 T at 40 kA/m (p.7) + 0.35 mm core loss (p.9) from official CoFe Brochure."
+
+    - id: vac_vacodur_50
+      supplier: Vacuumschmelze (VAC)
+      grade: VACODUR 50
+      alloy_family: Co-Fe (49% Co - 49% Fe - 2% V + Nb)
+      source_pdf: datasheets/laminations/VAC_VACOFLUX-VACODUR_CoFe-Brochure.pdf
+      status: csv_digitized
+      si_properties:
+        density_kg_m3: 8120.0
+        resistivity_ohm_m: 4.2e-7
+        thermal_conductivity_w_mk: 32.0
+        cte_per_k: 9.0e-6
+        saturation_polarization_t: 2.28
+        saturation_flux_density_40kam_t: 2.33
+        curie_temp_c: 950.0
+        yield_strength_mag_opt_pa: 3.90e8
+        yield_strength_mech_opt_pa: 4.50e8
+        youngs_modulus_mag_opt_pa: 2.50e11
+        youngs_modulus_mech_opt_pa: 2.40e11
+        coercivity_mag_opt_a_m: 110.0
+        coercivity_mech_opt_a_m: 160.0
+      curves:
+        bh_csv: data/materials/vac_vacodur50_bh.csv
+        core_loss_csv: data/materials/vac_vacodur50_core_loss.csv
+      gaps:
+        - "Low-field (< 300 A/m) and > 1000 Hz / thin-gauge (< 0.35 mm) points not tabulated in brochure."
+      notes: "Tabular DC B-H (pp. 7-8) and 0.35 mm core loss (p. 9) for magnetically and mechanically optimized heat treatments."
+
+    - id: vac_vacodur_s_plus
+      supplier: Vacuumschmelze (VAC)
+      grade: VACODUR S Plus
+      alloy_family: High-Strength Co-Fe
+      source_pdf: datasheets/laminations/VAC_VACOFLUX-VACODUR_CoFe-Brochure.pdf
+      status: csv_digitized
+      si_properties:
+        density_kg_m3: 8120.0
+        resistivity_ohm_m: 4.2e-7
+        thermal_conductivity_w_mk: 32.0
+        cte_per_k: 8.8e-6
+        saturation_polarization_t: 2.25
+        saturation_flux_density_40kam_t: 2.30
+        curie_temp_c: 950.0
+        yield_strength_mag_opt_pa: 4.00e8
+        yield_strength_mech_opt_pa: 8.00e8
+        youngs_modulus_pa: 2.50e11
+        coercivity_mag_opt_a_m: 120.0
+        coercivity_mech_opt_a_m: 600.0
+      curves:
+        bh_csv: data/materials/vac_vacodur_s_plus_bh.csv
+        core_loss_csv: data/materials/vac_vacodur_s_plus_core_loss.csv
+      gaps:
+        - "Core-loss table covers 0.35 mm up to 1000 Hz; Fig. 1 provides an intermediate 539 MPa B-H curve (0-1583 A/m)."
+        - "Source-data slope artefact in magnetically_optimized B-H: 8-16 kA/m has dB/dH = 1.99*mu0 while 16-40 kA/m rises to 2.98*mu0 (2.21 T table value at 16 kA/m vs. 2.30 T saturation spec at 40 kA/m); retained verbatim—downstream FEA should smooth or monotonise nu(B^2) before Newton iteration."
+      notes: "Tabular DC B-H (pp. 7-8) and 0.35 mm core loss (p. 9) for mag_opt (400 MPa) and mech_opt (800 MPa), plus vector-verified p.8 Fig. 1 (yield_539mpa_fig1)."
+
+    - id: vac_cofe_brochure
+      supplier: Vacuumschmelze (VAC)
+      grade: VACOFLUX / VACODUR Family Reference
+      alloy_family: Co-Fe (VACOFLUX 48/50/27/17/18HR/9CR, VACODUR 49/50/S Plus)
+      source_pdf: datasheets/laminations/VAC_VACOFLUX-VACODUR_CoFe-Brochure.pdf
+      status: pdf_ingested
+      curves: {}
+      notes: "20-page official VAC CoFe alloy brochure with DC B-H tables, mechanical curves, and heat-treatment guidance."
+
+    - id: jfe_super_core_10jnex900
+      supplier: JFE Steel
+      grade: 10JNEX900 (Super Core)
+      alloy_family: 6.5% Si-Fe Ultra-Thin (0.10 mm, CVD process)
+      source_pdf: datasheets/laminations/JFE_Super-Core_Magnetic-Curves.pdf
+      supplemental_pdf: datasheets/laminations/JFE_Super-Core_JNEX-JNHF_Catalog.pdf
+      status: csv_digitized
+      si_properties:
+        density_kg_m3: 7490.0
+        resistivity_ohm_m: 8.2e-7
+        thickness_m: 0.00010
+        space_factor_min: 0.90
+        saturation_flux_density_t: 1.80
+        b8_typ_t: 1.29
+        b25_typ_t: 1.40
+        max_rel_permeability: 23000
+      curves:
+        bh_csv: data/materials/jfe_10jnex900_bh.csv
+        core_loss_csv: data/materials/jfe_10jnex900_core_loss.csv
+      gaps:
+        - "DC B-H curve plotted up to ~7940 A/m (~1.62 T) on p. 12; CSV digitized up to 6000 A/m (1.5614 T); deep saturation > 10 kA/m not plotted on p. 12."
+      notes: "Vector-extracted & visually overlay-verified from Magnetic Curves pp. 4 & 12; cross-checked against Catalog p. 7 (W10/50=0.5, W10/400=5.7, W10/1k=18.7, W5/2k=13.7, W2/5k=11.3, W1/10k=8.3, W0.5/20k=6.9 W/kg; core loss spans 50 Hz-50 kHz)."
+
+    - id: jfe_super_core_10jnhf600
+      supplier: JFE Steel
+      grade: 10JNHF600 (Super Core)
+      alloy_family: Gradient High-Si Steel (0.10 mm, CVD process)
+      source_pdf: datasheets/laminations/JFE_Super-Core_Magnetic-Curves.pdf
+      supplemental_pdf: datasheets/laminations/JFE_Super-Core_JNEX-JNHF_Catalog.pdf
+      status: csv_digitized
+      si_properties:
+        density_kg_m3: 7530.0
+        thickness_m: 0.00010
+        space_factor_min: 0.90
+        saturation_flux_density_t: 1.88
+        b8_typ_t: 1.15
+        b25_typ_t: 1.44
+        max_rel_permeability: 4100
+      curves:
+        bh_csv: data/materials/jfe_10jnhf600_bh.csv
+        core_loss_csv: data/materials/jfe_10jnhf600_core_loss.csv
+      gaps:
+        - "DC B-H curve plotted up to ~8100 A/m (~1.67 T); deep saturation > 10 kA/m not plotted on p. 22."
+        - "Electrical resistivity is not published in JFE_Super-Core_Magnetic-Curves.pdf or JFE_Super-Core_JNEX-JNHF_Catalog.pdf (p. 7 JNHF table omits specific resistance for the CVD gradient-Si profile)."
+      notes: "Vector-extracted & visually overlay-verified from Magnetic Curves pp. 14 & 22; cross-checked against Catalog p. 7 (W10/50=1.1, W10/400=10.1, W10/1k=30.0, W5/2k=20.2, W2/5k=11.5, W1/10k=7.1, W0.5/20k=5.0 W/kg; core loss spans 50 Hz-100 kHz)."
+
+    - id: jfe_super_core_20jnhf1300
+      supplier: JFE Steel
+      grade: 20JNHF1300 (Super Core)
+      alloy_family: Gradient High-Si Steel (0.20 mm, CVD process)
+      source_pdf: datasheets/laminations/JFE_Super-Core_Magnetic-Curves.pdf
+      supplemental_pdf: datasheets/laminations/JFE_Super-Core_JNEX-JNHF_Catalog.pdf
+      status: csv_digitized
+      si_properties:
+        density_kg_m3: 7570.0
+        thickness_m: 0.00020
+        space_factor_min: 0.90
+        saturation_flux_density_t: 1.94
+        b8_typ_t: 1.09
+        b25_typ_t: 1.47
+        max_rel_permeability: 3900
+      curves:
+        bh_csv: data/materials/jfe_20jnhf1300_bh.csv
+        core_loss_csv: data/materials/jfe_20jnhf1300_core_loss.csv
+      gaps:
+        - "DC B-H curve plotted up to ~8000 A/m (~1.69 T); deep saturation > 10 kA/m not plotted on p. 32."
+        - "Electrical resistivity is not published in JFE_Super-Core_Magnetic-Curves.pdf or JFE_Super-Core_JNEX-JNHF_Catalog.pdf (p. 7 JNHF table omits specific resistance for the CVD gradient-Si profile)."
+        - "Source-data slope kink in B-H at 300 A/m (dB/dH rises from 758*mu0 on 200-300 A/m to 804*mu0 on 300-500 A/m); retained verbatim—downstream FEA should smooth or monotonise nu(B^2) before Newton iteration."
+      notes: "Vector-extracted & visually overlay-verified from Magnetic Curves pp. 24 & 32; cross-checked against Catalog p. 7 (W10/50=1.2, W10/400=14.6, W10/1k=51.1, W5/2k=29.9, W2/5k=17.7, W1/10k=12.5, W0.5/20k=9.0 W/kg; core loss spans 50 Hz-20 kHz, B-H includes 2-250 A/m low-field knee)."
+
+    - id: jfe_super_core_catalog
+      supplier: JFE Steel
+      grade: Super Core Catalog (10JNEX900, 10JNHF600, 20JNHF1300)
+      alloy_family: 6.5% Si-Fe & Gradient Si-Fe (0.10-0.20 mm)
+      source_pdf: datasheets/laminations/JFE_Super-Core_JNEX-JNHF_Catalog.pdf
+      status: pdf_ingested
+      curves: {}
+      notes: "12-page official JFE Super Core catalog containing sample characteristics and coating details."
+
+    - id: jfe_20jneh1200
+      supplier: JFE Steel
+      grade: 20JNEH1200
+      alloy_family: Thin Non-Oriented Si-Fe (0.20 mm, traction/high-frequency)
+      source_pdf: datasheets/laminations/JFE_Electrical-Steel-Sheets_Catalog.pdf
+      status: csv_digitized
+      si_properties:
+        density_kg_m3: 7650.0
+        resistivity_ohm_m: 5.5e-7
+        thickness_m: 0.00020
+        space_factor_min: 0.93
+        yield_strength_rd_pa: 3.91e8
+        tensile_strength_rd_pa: 5.06e8
+        b50_typ_t: 1.67
+        w10_400_typ_w_kg: 11.0
+        w10_400_max_w_kg: 12.0
+      curves:
+        bh_csv: data/materials/jfe_20jneh1200_bh.csv
+        core_loss_csv: data/materials/jfe_20jneh1200_core_loss.csv
+      gaps:
+        - "Catalog p. 19 tabulates only 4 B(H) points (1000-10000 A/m) and 50/60/400 Hz losses; > 400 Hz and < 1000 A/m knee data require JFE technical curve sheets."
+      notes: "32-page JFE Electrical Steel Sheets catalog (Cat. No. F1E-006-05), thin-gauge JNE core tables pp. 15, 19, 25."
+
+    - id: thyssenkrupp_020_130y320
+      supplier: thyssenkrupp Steel
+      grade: powercore traction 020-130Y320
+      alloy_family: Thin Non-Oriented Si-Fe (0.20 mm, high-strength e-mobility)
+      source_pdf: datasheets/laminations/Thyssenkrupp_powercore-Traction-020-130Y320.pdf
+      status: csv_digitized
+      si_properties:
+        density_kg_m3: 7600.0
+        thickness_m: 0.00020
+        yield_strength_min_pa: 3.20e8
+        yield_strength_typ_pa: 3.96e8
+        tensile_strength_typ_pa: 4.93e8
+        w10_400_max_w_kg: 13.0
+        w10_400_typ_w_kg: 12.19
+      curves:
+        bh_csv: data/materials/thyssenkrupp_020_130y320_bh.csv
+        core_loss_csv: data/materials/thyssenkrupp_020_130y320_core_loss.csv
+      gaps:
+        - "Tabular B(H) begins at J = 0.5 T (48 A/m) and reaches 1.8178 T at 14,149 A/m."
+        - "High-frequency (> 2000 Hz) losses and stacking factor depend on stabolit coating thickness (Explorer export required for > 2 kHz)."
+        - "Electrical resistivity is not published in Thyssenkrupp_powercore-Traction-020-130Y320.pdf (p. 2 Physical Properties lists density 7.60 kg/dm^3 only)."
+      notes: "Full frequency-dependent tables (50, 60, 200, 400, 500, 1000, 2000 Hz; J converted to B = J + mu0*H for 50 Hz B-H curve) from June 2025 official datasheet pp. 4-5."
+
+    - id: thyssenkrupp_powercore_no_catalog
+      supplier: thyssenkrupp Steel
+      grade: powercore Non-Oriented Product Range
+      alloy_family: Non-Oriented Electrical Steels
+      source_pdf: datasheets/laminations/Thyssenkrupp_powercore-NO_Catalog.pdf
+      status: pdf_ingested
+      curves: {}
+      notes: "36-page official product range catalog covering e-mobility traction, AP, and PP grades plus stabolit/stabosol coatings."
+
+    - id: aperam_afk502r
+      supplier: Aperam Alloys Imphy
+      grade: AFK 502R
+      alloy_family: Co-Fe (49% Co - 2% V - Fe)
+      source_pdf: datasheets/laminations/Aperam_AFK-502R_CoFe.pdf
+      status: csv_digitized
+      si_properties:
+        density_kg_m3: 8120.0
+        resistivity_ohm_m: 4.0e-7
+        cte_per_k: 1.0e-5
+        saturation_flux_density_t: 2.40
+        curie_temp_c: 900.0
+        yield_strength_hard_pa: 8.00e8
+        yield_strength_760c_pa: 3.90e8
+        yield_strength_850c_pa: 2.90e8
+        youngs_modulus_pa: 2.15e11
+      curves:
+        bh_csv: data/materials/aperam_afk502r_bh.csv
+        core_loss_csv: data/materials/aperam_afk502r_core_loss.csv
+      gaps:
+        - "B-H table provides 4 minimum guaranteed induction points (10, 20, 50, 100 Oe = 796-7958 A/m) on 0.34 mm rings; low-field knee and > 8 kA/m not tabulated."
+        - "Core-loss table covers 0.34 mm strip at 50 Hz and 400 Hz only (1.5 T and 2.0 T)."
+      notes: "Official April 2025 Aperam datasheet for both 2h@760C and 3h@850C hydrogen heat treatments."
+
+    - id: tatasteel_no10_1270n
+      supplier: Tata Steel / Surahammars Bruk (Hi-Lite)
+      grade: NO10-1270N
+      alloy_family: Ultra-Thin Non-Oriented Si-Fe (0.10 mm)
+      source_pdf: datasheets/laminations/TataSteel_Hi-Lite-NO10-1270N_010mm.pdf
+      status: csv_digitized
+      si_properties:
+        density_kg_m3: 7650.0
+        thickness_m: 0.00010
+        resistivity_ohm_m: 5.1e-7
+        thermal_conductivity_w_mk: 23.0
+        cte_per_k: 1.2e-5
+        yield_strength_min_pa: 3.30e8
+        yield_strength_typ_pa: 3.70e8
+        tensile_strength_min_pa: 4.30e8
+        tensile_strength_typ_pa: 4.70e8
+        youngs_modulus_pa: 1.90e11
+        w10_400_max_w_kg: 12.7
+        w10_400_typ_w_kg: 11.0
+        w10_2500_typ_w_kg: 123.0
+      curves:
+        bh_csv: data/materials/tatasteel_no10_1270n_bh.csv
+        core_loss_csv: data/materials/tatasteel_no10_1270n_core_loss.csv
+      gaps:
+        - "Exact lamination stacking factor depends on chosen coating type; frequency table stops at 10000 Hz (at B <= 0.6 T) and 1000 Hz (up to 1.6 T)."
+      notes: "Official Tata Steel / Surahammars Bruk Hi-Lite NO10-1270N datasheet (Mar 2019); full 50 Hz-10 kHz core loss table and 50 Hz 20-20000 A/m magnetisation curve (J converted to B = J + mu0*H)."
+
+    - id: tatasteel_no20_1350n
+      supplier: Tata Steel / Surahammars Bruk (Hi-Lite)
+      grade: NO20-1350N
+      alloy_family: Thin Non-Oriented Si-Fe (0.20 mm)
+      source_pdf: datasheets/laminations/TataSteel_Hi-Lite-NO20-1350N_020mm.pdf
+      status: csv_digitized
+      si_properties:
+        density_kg_m3: 7650.0
+        thickness_m: 0.00020
+        resistivity_ohm_m: 5.1e-7
+        thermal_conductivity_w_mk: 23.0
+        cte_per_k: 1.2e-5
+        yield_strength_min_pa: 3.20e8
+        yield_strength_typ_pa: 3.60e8
+        tensile_strength_min_pa: 4.10e8
+        tensile_strength_typ_pa: 4.50e8
+        youngs_modulus_pa: 1.90e11
+        w10_400_max_w_kg: 13.5
+        w10_400_typ_w_kg: 12.1
+        w10_2500_typ_w_kg: 188.0
+      curves:
+        bh_csv: data/materials/tatasteel_no20_1350n_bh.csv
+        core_loss_csv: data/materials/tatasteel_no20_1350n_core_loss.csv
+      gaps:
+        - "Exact lamination stacking factor depends on chosen coating type; frequency table stops at 10000 Hz (at B <= 0.5 T) and 1000 Hz (up to 1.6 T)."
+      notes: "Official Tata Steel / Surahammars Bruk Hi-Lite NO20-1350N datasheet (Mar 2019); full 50 Hz-10 kHz core loss table and 50 Hz 20-20000 A/m magnetisation curve (J converted to B = J + mu0*H)."
+
+    - id: carpenter_hiperco_50
+      supplier: Carpenter Technology
+      grade: Hiperco 50 / 50A / 50HS
+      status: wanted
+      access: registration
+      notes: "Wanted for thin-gauge Co-Fe (0.10-0.35 mm) B-H saturation and high-frequency core-loss benchmark alongside VAC Co-Fe grades; datasheet requires registration on the Carpenter Electrification portal."
+
+  magnets:
+    - id: arnold_recoma_35e
+      supplier: Arnold Magnetic Technologies
+      grade: RECOMA 35E
+      alloy_family: Sm2Co17 (High-energy, high-temp Samarium Cobalt)
+      source_pdf: datasheets/magnets/Arnold_RECOMA-35E_Sm2Co17.pdf
+      status: csv_digitized
+      si_properties:
+        br_20c_min_t: 1.170
+        br_20c_nom_t: 1.190
+        hcb_20c_min_a_m: 860000.0
+        hcb_20c_nom_a_m: 880000.0
+        hcj_20c_min_a_m: 1710000.0
+        hcj_20c_nom_a_m: 1800000.0
+        bhmax_min_j_m3: 255000.0
+        bhmax_nom_j_m3: 265000.0
+        alpha_br_pct_per_k: -0.035
+        alpha_hcj_pct_per_k: -0.25
+        density_kg_m3: 8300.0
+        resistivity_ohm_m: 9.0e-7
+        thermal_conductivity_w_mk: 10.0
+        specific_heat_j_kgk: 350.0
+        cte_parallel_per_k: 1.1e-5
+        cte_perp_per_k: 1.3e-5
+        max_use_temp_c: 300.0
+        curie_temp_c: 820.0
+        youngs_modulus_pa: 1.40e11
+        compressive_strength_pa: 8.00e8
+        flexural_strength_pa: 1.20e8
+      curves:
+        demag_tmax_csv: data/materials/arnold_recoma35e_demag.csv
+      notes: "2nd-quadrant B(H) and J(H) curves at 20, 100, 150, 200, 250, 300, 350 C extracted directly from PDF vector graphics (960 points; verified against B=J+mu0*H and visual overlay within <=0.002 T)."
+
+    - id: vac_vacodym_vacomax
+      supplier: Vacuumschmelze (VAC)
+      grade: VACODYM (NdFeB) & VACOMAX (Sm2Co17) Family
+      alloy_family: Sintered NdFeB (incl. DTP GBD high-temp) & Sm2Co17
+      source_pdf: datasheets/magnets/VAC_VACODYM-VACOMAX_Brochure.pdf
+      status: pdf_ingested
+      si_properties:
+        cte_vacodym_perp_per_k: -1.0e-6
+        vacodym_805_dtp_br_typ_t: 1.37
+        vacodym_805_dtp_hcj_min_a_m: 2190000.0
+        vacodym_807_dtp_br_typ_t: 1.30
+        vacodym_807_dtp_hcj_min_a_m: 2745000.0
+        vacodym_890_dtp_br_typ_t: 1.19
+        vacodym_890_dtp_hcj_min_a_m: 3145000.0
+        vacomax_262_hrp_br_typ_t: 1.19
+        vacomax_262_hrp_hcj_min_a_m: 1710000.0
+        vacomax_225_hr_br_typ_t: 1.10
+        vacomax_225_hr_hcj_min_a_m: 1590000.0
+      curves: {}
+      gaps:
+        - "Brochure plots 20 C demag curves only as embedded raster graphics; multi-temperature 2nd-quadrant J(H)/B(H) and HD5 curves up to T_max require alloy-specific VAC datasheets."
+      notes: "36-page official VAC brochure (2026 edition). Key 20 C values from Tables 1 & 2 (pp. 12-14); also documents segmented magnets (<1 mm segment thickness, <15 um adhesive gap) and VACCOAT epoxy/adhesive bonding."
+
+    - id: eec_smco_tc
+      supplier: Electron Energy Corporation (EEC)
+      grade: Temperature-Compensated SmCo Series (EEC 2:17-TC22 / TC16)
+      alloy_family: Sm2Co17 & SmCo5 Temperature-Compensated
+      source_pdf: datasheets/magnets/EEC_Sm2Co17_Datasheet.pdf
+      status: pdf_ingested
+      si_properties:
+        tc22_br_typ_t: 0.98
+        tc22_hcb_typ_a_m: 732000.0
+        tc22_hcj_min_a_m: 1910000.0
+        tc22_bhmax_typ_j_m3: 175000.0
+        tc22_alpha_br_pct_per_k: -0.030
+        tc22_max_operating_temp_c: 320.0
+        tc16_br_typ_t: 0.83
+        tc16_hcj_min_a_m: 1910000.0
+        tc16_alpha_br_pct_per_k: -0.001
+        tc16_max_operating_temp_c: 320.0
+      curves: {}
+      gaps:
+        - "Covers EEC temperature-compensated SmCo grades (max 22 MGOe); standard high-energy EEC 2:17-32/33 datasheet still wanted for high-torque traction."
+      notes: "2-page official EEC Temperature Compensated SmCo datasheet."
+
+    - id: arnold_n42eh
+      supplier: Arnold Magnetic Technologies
+      grade: N42EH
+      alloy_family: Sintered NdFeB (High-Coercivity, High-Temp 200 C)
+      source_pdf: datasheets/magnets/Arnold_N42EH_NdFeB.pdf
+      supplemental_pdf: datasheets/magnets/Arnold_NdFeB-Standard-Grades.pdf
+      status: csv_digitized
+      si_properties:
+        br_20c_min_t: 1.280
+        br_20c_nom_t: 1.310
+        br_20c_max_t: 1.340
+        hcb_20c_min_a_m: 971000.0
+        hcb_20c_nom_a_m: 995000.0
+        hcb_20c_max_a_m: 1019000.0
+        hcj_20c_min_a_m: 2308000.0
+        bhmax_min_j_m3: 310000.0
+        bhmax_nom_j_m3: 326000.0
+        bhmax_max_j_m3: 342000.0
+        alpha_br_pct_per_k: -0.120
+        alpha_hcj_pct_per_k: -0.420
+        density_kg_m3: 7500.0
+        resistivity_ohm_m: 1.80e-6
+        thermal_conductivity_w_mk: 7.6
+        specific_heat_j_kgk: 460.0
+        cte_parallel_per_k: 7.5e-6
+        cte_perp_per_k: -1.0e-7
+        curie_temp_c: 310.0
+        flexural_strength_pa: 2.85e8
+      curves:
+        demag_tmax_csv: data/materials/arnold_n42eh_demag.csv
+      notes: "2nd-quadrant J(H) and B = J + mu0*H curves (-40, 20, 60, 80, 100, 120, 150, 180, 200, 220 C) vector-extracted and overlay-verified from Arnold N42EH Rev. 151021a datasheet."
+
+    - id: arnold_ndfeb_catalog
+      supplier: Arnold Magnetic Technologies
+      grade: Sintered NdFeB Standard Grades Catalog (SH/UH/EH/AH & GB Series)
+      alloy_family: Sintered NdFeB (incl. Grain Boundary Diffused GB grades)
+      source_pdf: datasheets/magnets/Arnold_NdFeB-Standard-Grades.pdf
+      status: pdf_ingested
+      curves: {}
+      notes: "128-page official Arnold Sintered NdFeB technical catalog with multi-temperature 2nd-quadrant demagnetization charts across SH/UH/EH/AH/GB grades."
+
+    - id: shinetsu_ndfeb_gbd
+      supplier: Shin-Etsu Chemical
+      grade: N42EH / N45EH / N48UH (GBD)
+      status: wanted
+      access: registration
+      notes: "Wanted for grain-boundary-diffused (GBD) high-temperature NdFeB multi-temperature 2nd-quadrant demagnetization curves; grade curves require inquiry/portal access."
+
+    - id: proterial_neomax_gbd
+      supplier: Proterial (ex-Hitachi Metals)
+      grade: NEOMAX (UH / EH / AH GBD series)
+      status: wanted
+      notes: "Wanted as a high-temperature EV traction GBD NdFeB benchmark with multi-temperature 2nd-quadrant demagnetization curves."
+
+    - id: eec_sm2co17_32_33
+      supplier: Electron Energy Corporation (EEC)
+      grade: EEC 2:17-32 / 2:17-33
+      status: wanted
+      notes: "Wanted for high-energy traction/aerospace Sm2Co17 grade sheets with multi-temperature 2nd-quadrant demagnetization curves (complementing the cataloged EEC temperature-compensated TC series)."
+
+  conductors:
+    - id: essex_hvww_peek
+      supplier: Essex Solutions (Essex Furukawa)
+      grade: HVWW (PAI + Extruded PEEK Rectangular Winding Wire)
+      source_pdf: datasheets/conductors/Essex_HVWW_PEEK-Winding-Wire_TDS.pdf
+      status: pdf_ingested
+      si_properties:
+        thermal_class_c: 240.0
+        thermal_endurance_20000h_c: 241.0
+        peek_melting_point_c: 340.0
+        cut_through_temp_c: 450.0
+        heat_shock_temp_c: 300.0
+        pai_enamel_min_thickness_m: 2.0e-5
+        peek_min_thickness_m: 4.0e-5
+      curves: {}
+      notes: "Official Essex Solutions HVWW TDS for 800 V+ SiC inverter-duty rectangular hairpin/formed coils with PAI + extruded PEEK insulation and ATF compatibility."
+    - id: elektrisola_hf_litz_catalog
+      supplier: Elektrisola
+      grade: High-Frequency Litz Wire Catalog
+      source_pdf: datasheets/conductors/Elektrisola_HF-Litz-Wire-Catalog.pdf
+      status: pdf_ingested
+      curves: {}
+      notes: "28-page catalog covering HF Litz construction, strand gauges, and profiled Litz."
+
+    - id: elektrisola_profiled_litz_types
+      supplier: Elektrisola
+      grade: Profiled & Compacted Litz Wire Types
+      source_pdf: datasheets/conductors/Elektrisola_Profiled-Litz-Wire-Types.pdf
+      status: pdf_ingested
+      curves: {}
+      notes: "1-page summary of square/rectangular compacted Litz geometries."
+
+    - id: pack_rupalit_safety_profile
+      supplier: Rudolf Pack GmbH & Co. KG (Pack LitzWire)
+      grade: RUPALIT Safety / RUPALIT Safety Profile
+      source_pdf: datasheets/conductors/Pack_RUPALIT-Safety-Profile_Datasheet.pdf
+      status: pdf_ingested
+      curves: {}
+      notes: "3-page official product datasheet for profiled reinforced-insulation HF Litz wire."
+
+    - id: vonroll_profiled_litz
+      supplier: Von Roll
+      grade: High-Temp Profiled Litz & Rectangular Wire
+      status: wanted
+      notes: "Wanted for high-temperature profiled Litz and rectangular copper magnet wire specs engineered for VPI insulation system compatibility (complementing the general motor insulating systems brochure)."
+
+  insulation:
+    - id: dupont_nomex_410
+      supplier: DuPont
+      grade: Nomex Type 410
+      source_pdf: datasheets/insulation/DuPont_Nomex-410_TDS.pdf
+      status: pdf_ingested
+      curves: {}
+      notes: "8-page official TDS for calendered aramid slot-liner paper (0.05-0.76 mm, Class 220 C)."
+
+    - id: dupont_kapton_cr
+      supplier: DuPont
+      grade: Kapton CR (Corona-Resistant Polyimide)
+      source_pdf: datasheets/insulation/DuPont_Kapton-CR_TDS.pdf
+      status: pdf_ingested
+      curves: {}
+      notes: "4-page official TDS for corona-resistant polyimide film designed for PWM inverter duty."
+
+    - id: elantas_epoxylite_4260
+      supplier: ELANTAS
+      grade: Elan-tron MC 4260 / W 4260 (Epoxylite EIP 4260)
+      source_pdf: datasheets/insulation/ELANTAS_Epoxylite-4260_TDS.pdf
+      status: pdf_ingested
+      si_properties:
+        density_cured_kg_m3: 1750.0
+        thermal_conductivity_min_w_mk: 0.60
+        thermal_conductivity_max_w_mk: 0.70
+        dielectric_strength_min_v_m: 1.9e7
+        dielectric_strength_max_v_m: 2.1e7
+        tensile_strength_min_pa: 4.0e7
+        tensile_strength_max_pa: 5.0e7
+        tg_min_c: 55.0
+        tg_max_c: 65.0
+      curves: {}
+      notes: "2-component filled epoxy potting compound (UL 94 HB)."
+
+    - id: elantas_elantron_4539
+      supplier: ELANTAS
+      grade: Elan-tron MC 4539 / W 4539 (Epoxylite EIP 4539)
+      source_pdf: datasheets/insulation/ELANTAS_Elan-tron-4539_TDS.pdf
+      status: pdf_ingested
+      si_properties:
+        density_cured_kg_m3: 1720.0
+        thermal_conductivity_min_w_mk: 0.85
+        thermal_conductivity_max_w_mk: 0.95
+        dielectric_strength_min_v_m: 2.0e7
+        dielectric_strength_max_v_m: 2.2e7
+        tensile_strength_min_pa: 2.2e7
+        tensile_strength_max_pa: 3.2e7
+        thermal_class_c: 180.0
+      curves: {}
+      notes: "2-component high-thermal-conductivity filled epoxy potting compound (Thermal Class H 180 C, UL 94 V-0)."
+
+    - id: vonroll_motor_insulating_systems
+      supplier: Von Roll
+      grade: Motor & Generator Insulating Systems Overview
+      source_pdf: datasheets/insulation/VonRoll_Motor-Insulating-Systems_Brochure.pdf
+      status: pdf_ingested
+      curves: {}
+      notes: "16-page Von Roll reference catalog covering magnet wire, slot/phase insulation, corona tape, mica tapes, and VPI resins."
+
+  sleeves:
+    - id: toray_t1000g
+      supplier: Toray Composite Materials
+      grade: TORAYCA T1000G
+      source_pdf: datasheets/sleeves/Toray_TORAYCA-T1000G_CFRP.pdf
+      status: pdf_ingested
+      si_properties:
+        tensile_strength_pa: 6.37e9
+        tensile_modulus_pa: 2.94e11
+        density_kg_m3: 1800.0
+      curves: {}
+      notes: "1-page official Torayca T1000G fiber datasheet (filament winding rotor sleeve benchmark)."
+
+    - id: toray_t1100g
+      supplier: Toray Composite Materials
+      grade: TORAYCA T1100G
+      source_pdf: datasheets/sleeves/Toray_TORAYCA-T1100G_CFRP.pdf
+      status: pdf_ingested
+      si_properties:
+        tensile_strength_pa: 7.00e9
+        tensile_modulus_pa: 3.24e11
+        density_kg_m3: 1790.0
+      curves: {}
+      notes: "2-page official Torayca T1100G datasheet."
+
+    - id: hexcel_im7_cfrp
+      supplier: Hexcel
+      grade: HexTow IM7 (5000 / 6K & 12K)
+      source_pdf: datasheets/sleeves/Hexcel_HexTow-IM7_CFRP.pdf
+      status: pdf_ingested
+      si_properties:
+        fiber_density_kg_m3: 1780.0
+        fiber_tensile_strength_pa: 5.48e9
+        fiber_tensile_modulus_pa: 2.76e11
+        composite_tensile_strength_62vf_pa: 2.76e9
+        composite_tensile_modulus_62vf_pa: 1.68e11
+        composite_ilss_62vf_pa: 1.28e8
+      curves: {}
+      gaps:
+        - "Official direct Hexcel catalog PDF returned HTTP 403; ingested via LookPolymers technical summary of Hexcel HexTow IM7 (5000)."
+      notes: "2-page Hexcel HexTow IM7 property summary (62% fiber volume epoxy composite + fiber values)."
+
+    - id: specialmetals_inconel_718
+      supplier: Special Metals / Rolled Alloys
+      grade: Alloy 718 (Inconel 718 / UNS N07718)
+      source_pdf: datasheets/sleeves/SpecialMetals_Inconel-718_TDS.pdf
+      status: pdf_ingested
+      si_properties:
+        density_annealed_kg_m3: 8193.0
+        youngs_modulus_21c_pa: 2.00e11
+        thermal_conductivity_21c_w_mk: 11.08
+        uts_aged_21c_pa: 1.448e9
+        yield_strength_aged_21c_pa: 1.207e9
+      curves: {}
+      gaps:
+        - "Electrical resistivity (typically ~1.25e-6 Ohm*m for eddy-loss checks) not tabulated in this 2-page bulletin."
+      notes: "2-page Alloy 718 TDS (Bulletin 1718USe) with annealed & aged tensile and stress-rupture tables."
+
+    - id: hexcel_im10_cfrp
+      supplier: Hexcel
+      grade: HexTow IM10
+      status: wanted
+      access: registration
+      notes: "Wanted for ultra-high-strength intermediate-modulus CFRP rotor containment sleeve trade studies alongside TORAYCA T1000G/T1100G and HexTow IM7; official datasheet requires portal download."
+
+  thermal_and_cooling:
+    - id: dow_dowtherm_sr1_50pct
+      supplier: Dow Chemical
+      grade: DOWTHERM SR-1 (50% vol. Inhibited Ethylene Glycol / Water)
+      source_pdf: datasheets/thermal_and_cooling/Dow_DOWTHERM-SR1_Engineering-Guide.pdf
+      status: csv_digitized
+      si_properties:
+        glycol_volume_fraction: 0.50
+        density_20c_kg_m3: 1074.5
+        specific_heat_20c_j_kgk: 3282.0
+        thermal_conductivity_20c_w_mk: 0.367
+        dynamic_viscosity_20c_pa_s: 3.94e-3
+        density_60c_kg_m3: 1053.2
+        specific_heat_60c_j_kgk: 3437.0
+        thermal_conductivity_60c_w_mk: 0.387
+        dynamic_viscosity_60c_pa_s: 1.43e-3
+      curves:
+        fluid_props_csv: data/materials/dow_dowtherm_sr1_50pct_fluid_props.csv
+      notes: "Exact SI property tables transcribed from DOWTHERM SR-1 Engineering & Operating Guide Tables 11, 15, 19, 23 (pp. 19, 23, 27, 31) across -30 C to 120 C."
+
+    - id: clariant_antifrogen_n
+      supplier: Clariant
+      grade: Antifrogen N (Inhibited Monoethylene Glycol Concentrate)
+      source_pdf: datasheets/thermal_and_cooling/Clariant_Antifrogen-N_TDS.pdf
+      status: pdf_ingested
+      si_properties:
+        concentrate_density_20c_kg_m3: 1114.0
+        concentrate_kinematic_viscosity_20c_m2_s: 2.0e-5
+        mix_50pct_density_20c_kg_m3: 1069.0
+        mix_50pct_freezing_point_c: -37.0
+        mix_50pct_pour_point_c: -44.0
+        max_continuous_temp_c: 150.0
+      curves: {}
+      gaps:
+        - "Multi-temperature mixture Cp/k/viscosity tables reside in Clariant Antifrogen Online Calculator rather than the 7-page PDF."
+      notes: "7-page official Clariant Antifrogen N TDS (Oct 2020) for corrosion-inhibited MEG coolants."
+
+    - id: castrol_on_dc15
+      supplier: Castrol
+      grade: Castrol ON Immersion Cooling Fluid DC 15
+      source_pdf: datasheets/thermal_and_cooling/Castrol_ON-Immersion-DC15_TDS.pdf
+      status: pdf_ingested
+      si_properties:
+        density_15_6c_kg_m3: 835.0
+        kinematic_viscosity_0c_m2_s: 3.59e-5
+        kinematic_viscosity_20c_m2_s: 1.47e-5
+        kinematic_viscosity_40c_m2_s: 7.5e-6
+        kinematic_viscosity_100c_m2_s: 2.2e-6
+        pour_point_c: -41.0
+        flash_point_coc_c: 166.0
+        breakdown_voltage_v: 25000.0
+        dielectric_strength_v_m: 1.0e7
+      curves: {}
+      gaps:
+        - "Specific heat and thermal conductivity vs. temperature are not tabulated in the 2-page PDS PDF."
+      notes: "Synthetic hydrocarbon direct-immersion dielectric coolant PDS with viscosity points from 0 to 100 C."
+
+    - id: shell_midel_7131
+      supplier: Shell / MIDEL
+      grade: Shell MIDEL 7131 (Synthetic Ester Dielectric Liquid)
+      source_pdf: datasheets/thermal_and_cooling/Shell_MIDEL-7131_TDS.pdf
+      status: pdf_ingested
+      si_properties:
+        density_20c_kg_m3: 970.0
+        kinematic_viscosity_minus20c_m2_s: 1.44e-3
+        kinematic_viscosity_40c_m2_s: 2.9e-5
+        pour_point_c: -56.0
+        flash_point_c: 260.0
+        fire_point_c: 316.0
+        breakdown_voltage_v: 75000.0
+      curves: {}
+      gaps:
+        - "Specific heat and thermal conductivity vs. temperature are not tabulated in this IEC 61099 summary TDS."
+      notes: "2-page Shell MIDEL 7131 synthetic ester TDS (IEC 61099 / IEC 61039 K3 fire-resistant dielectric fluid)."
+
+  mechanical_and_ancillaries:
+    - id: skf_hybrid_bearings
+      supplier: SKF
+      grade: Hybrid Deep Groove & Cylindrical Roller Bearings (Si3N4)
+      source_pdf: datasheets/mechanical_and_ancillaries/SKF_Hybrid-Bearings_Catalog.pdf
+      status: pdf_ingested
+      si_properties:
+        ring_temp_limit_dgb_c: 120.0
+        ring_temp_limit_xl_crb_c: 150.0
+        nbr_seal_max_temp_c: 100.0
+        fkm_seal_max_temp_c: 200.0
+        sample_6004_hc5_c_n: 9950.0
+        sample_6004_hc5_c0_n: 5000.0
+        sample_6004_hc5_ref_rpm: 40000.0
+        sample_6205_hc5_c_n: 14800.0
+        sample_6205_hc5_c0_n: 7800.0
+        sample_6205_hc5_ref_rpm: 32000.0
+      curves: {}
+      notes: "SKF Hybrid Bearings catalog Chapter 21 (Si3N4 electrically insulating ceramic rolling elements for high-speed & VFD-fed electric machines)."
+
+    - id: henkel_loctite_ea9497
+      supplier: Henkel
+      grade: LOCTITE EA 9497 (Hysol 9497 Thermally Conductive Epoxy)
+      source_pdf: datasheets/mechanical_and_ancillaries/Henkel_Loctite-EA-9497_TDS.pdf
+      status: pdf_ingested
+      si_properties:
+        density_resin_kg_m3: 2050.0
+        thermal_conductivity_w_mk: 1.4
+        cte_below_tg_per_k: 5.0e-5
+        cte_above_tg_per_k: 1.04e-4
+        tensile_strength_pa: 5.26e7
+        tensile_modulus_pa: 2.42e9
+        compressive_strength_pa: 1.125e8
+        tg_22c_cure_c: 67.0
+        tg_postcure_80c_c: 97.0
+        tg_postcure_120c_c: 116.0
+        lap_shear_mild_steel_pa: 2.0e7
+        lap_shear_abraded_al_pa: 1.5e7
+      curves: {}
+      notes: "4-page official Henkel Loctite EA 9497 TDS (high-k, high-Tg structural epoxy compatible with 50/50 water-glycol and motor oil)."
+
+    - id: huntsman_araldite_2014_2
+      supplier: Huntsman Advanced Materials
+      grade: Araldite 2014-2 (High-Temp Epoxy Paste Adhesive)
+      source_pdf: datasheets/mechanical_and_ancillaries/Huntsman_Araldite-2014-2_TDS.pdf
+      status: pdf_ingested
+      si_properties:
+        density_mixed_kg_m3: 1600.0
+        tensile_strength_pa: 3.0e7
+        tensile_modulus_pa: 3.1e9
+        flexural_strength_pa: 6.0e7
+        flexural_modulus_pa: 3.5e9
+        shear_modulus_50c_pa: 1.2e9
+        shear_modulus_125c_pa: 2.2e7
+        tg_dsc_80c_cure_c: 85.0
+        dielectric_strength_v_m: 2.5e7
+      curves: {}
+      notes: "6-page official Huntsman Araldite 2014-2 TDS (thixotropic high-temp structural/magnet adhesive)."
+
+    - id: aksteel_17_4ph
+      supplier: AK Steel (Cleveland-Cliffs)
+      grade: ARMCO 17-4 PH Stainless Steel (UNS S17400)
+      source_pdf: datasheets/mechanical_and_ancillaries/AKSteel_17-4PH_Bulletin.pdf
+      status: pdf_ingested
+      si_properties:
+        youngs_modulus_h900_pa: 2.00e11
+        shear_modulus_h900_pa: 7.7e10
+        yield_strength_h900_min_pa: 1.17e9
+        uts_h900_min_pa: 1.31e9
+        yield_strength_h900_typ_pa: 1.248e9
+        uts_h900_typ_pa: 1.40e9
+      curves: {}
+      notes: "Detailed AK Steel 17-4 PH product data bulletin covering H900-H1150 tempers, elevated-temperature modulus retention, and R=-1 to R=1 fatigue diagram."
+
+    - id: sandmeyer_17_4ph
+      supplier: Sandmeyer Steel
+      grade: Alloy 17-4PH (UNS S17400 / W.Nr. 1.4542 / Type 630)
+      source_pdf: datasheets/mechanical_and_ancillaries/Sandmeyer_17-4PH_Stainless_TDS.pdf
+      status: pdf_ingested
+      si_properties:
+        density_kg_m3: 7750.0
+        youngs_modulus_pa: 1.96e11
+        resistivity_24c_ohm_m: 7.5e-7
+        specific_heat_20c_j_kgk: 460.0
+        thermal_conductivity_100c_w_mk: 18.3
+        cte_21_427c_per_k: 1.13e-5
+        yield_strength_h925_min_pa: 1.07e9
+        yield_strength_h925_typ_pa: 1.207e9
+        uts_h925_typ_pa: 1.31e9
+        max_service_temp_c: 300.0
+      curves: {}
+      notes: "4-page Sandmeyer Steel Alloy 17-4PH specification sheet (high-strength shaft alloy physical & mechanical properties)."
+
+    - id: smiths_al_6061
+      supplier: Smiths Metal Centres
+      grade: 6061-T6 Aluminium Alloy
+      source_pdf: datasheets/mechanical_and_ancillaries/Smiths_Aluminium-6061_TDS.pdf
+      status: pdf_ingested
+      si_properties:
+        density_kg_m3: 2700.0
+        youngs_modulus_pa: 7.0e10
+        thermal_conductivity_w_mk: 166.0
+        cte_per_k: 2.34e-5
+        yield_strength_proof_pa: 2.70e8
+        uts_pa: 3.10e8
+        shear_strength_pa: 1.90e8
+      curves: {}
+      notes: "Stator housing benchmark alloy TDS (6061 structural aluminium)."
+
+    - id: smiths_al_7075
+      supplier: Smiths Metal Centres
+      grade: 7075 Aluminium Alloy
+      source_pdf: datasheets/mechanical_and_ancillaries/Smiths_Aluminium-7075_TDS.pdf
+      status: pdf_ingested
+      si_properties:
+        density_kg_m3: 2810.0
+        youngs_modulus_pa: 7.2e10
+        thermal_conductivity_min_w_mk: 134.0
+        thermal_conductivity_max_w_mk: 160.0
+        yield_strength_max_pa: 4.65e8
+        uts_max_pa: 5.40e8
+      curves: {}
+      notes: "High-strength aerospace housing/end-bell aluminium alloy TDS."
+
+  power_electronics:
+    - id: infineon_fs03mr12a6ma1b
+      supplier: Infineon Technologies
+      grade: FS03MR12A6MA1B (1200 V 400 A HybridPACK Drive CoolSiC SixPack)
+      source_pdf: datasheets/power_electronics/Infineon_FS03MR12A6MA1B_1200V-HybridPACK-CoolSiC.pdf
+      status: pdf_ingested
+      si_properties:
+        v_ds_max_v: 1200.0
+        i_d_nom_a: 400.0
+        r_ds_on_25c_ohm: 2.75e-3
+        r_ds_on_150c_ohm: 4.55e-3
+        e_on_600v_400a_25c_j: 1.948e-2
+        e_on_600v_400a_150c_j: 2.016e-2
+        e_off_600v_400a_25c_j: 1.761e-2
+        e_off_600v_400a_150c_j: 1.821e-2
+        r_th_jf_typ_k_w: 0.10
+        r_th_jf_max_k_w: 0.108
+        t_vj_op_max_c: 150.0
+        t_vj_max_c: 175.0
+        stray_inductance_h: 8.5e-9
+        isolation_voltage_1s_rms_v: 4200.0
+        creepage_m: 0.009
+        clearance_m: 0.0045
+      curves: {}
+      notes: "15-page automotive traction 6-pack CoolSiC MOSFET datasheet with direct pin-fin liquid cooler (50/50 water-glycol @ 60 C), Si3N4 isolation, and switching/SOA data."
+
+    - id: infineon_ff2mr12km1h
+      supplier: Infineon Technologies
+      grade: FF2MR12KM1H (1200 V 420 A 62 mm CoolSiC Half-Bridge)
+      source_pdf: datasheets/power_electronics/Infineon_FF2MR12KM1H_1200V-CoolSiC-HalfBridge.pdf
+      status: pdf_ingested
+      si_properties:
+        v_ds_max_v: 1200.0
+        i_d_nom_a: 420.0
+        r_ds_on_25c_vgs18_ohm: 1.96e-3
+        r_ds_on_175c_vgs18_ohm: 4.21e-3
+        e_on_600v_420a_175c_j: 1.72e-2
+        e_off_600v_420a_175c_j: 8.4e-3
+        r_th_jc_max_k_w: 0.113
+        r_th_ch_typ_k_w: 0.032
+        t_vj_op_max_c: 175.0
+        stray_inductance_h: 2.0e-8
+        isolation_voltage_60s_rms_v: 4000.0
+        creepage_terminal_to_terminal_m: 0.023
+        clearance_terminal_to_terminal_m: 0.011
+      curves: {}
+      notes: "16-page industrial high-frequency 62 mm C-Series CoolSiC half-bridge datasheet (175 C overload switching capability)."
+
+    - id: wolfspeed_cab450m12xm3
+      supplier: Wolfspeed
+      grade: CAB450M12XM3 (1200 V 450 A XM3 Half-Bridge SiC MOSFET)
+      source_pdf: datasheets/power_electronics/Wolfspeed_CAB450M12XM3_1200V-SiC-Module.pdf
+      status: pdf_ingested
+      si_properties:
+        v_ds_max_v: 1200.0
+        i_d_tc25_a: 450.0
+        i_d_tc90_a: 438.0
+        r_ds_on_25c_ohm: 2.6e-3
+        r_ds_on_175c_ohm: 4.7e-3
+        e_on_600v_450a_25c_j: 2.54e-2
+        e_on_600v_450a_175c_j: 2.44e-2
+        e_off_600v_450a_25c_j: 7.51e-3
+        e_off_600v_450a_175c_j: 8.35e-3
+        r_th_jc_k_w: 0.094
+        t_vj_op_max_c: 175.0
+        p_d_max_25c_w: 1670.0
+        stray_inductance_h: 6.7e-9
+        isolation_voltage_60s_rms_v: 4000.0
+      curves: {}
+      notes: "Official Wolfspeed CAB450M12XM3 1200 V 450 A XM3 half-bridge SiC datasheet (6.7 nH low-inductance XM3 package, 175 C continuous junction capability)."
+
+    - id: wolfspeed_cab320m17xm3
+      supplier: Wolfspeed
+      grade: CAB320M17XM3 (1700 V 320 A XM3 Half-Bridge SiC MOSFET)
+      source_pdf: datasheets/power_electronics/Wolfspeed_CAB320M17XM3_1700V-SiC-Module.pdf
+      status: pdf_ingested
+      si_properties:
+        v_ds_max_v: 1700.0
+        i_d_tc25_a: 438.0
+        i_d_tc90_a: 333.0
+        r_ds_on_25c_ohm: 3.5e-3
+        r_ds_on_175c_ohm: 8.0e-3
+        e_on_900v_320a_175c_j: 3.05e-2
+        e_off_900v_320a_175c_j: 6.3e-3
+        r_th_jc_k_w: 0.097
+        t_vj_op_max_c: 175.0
+        p_d_max_25c_w: 1546.0
+        stray_inductance_h: 6.7e-9
+        isolation_voltage_60s_rms_v: 4000.0
+      curves: {}
+      notes: "Official Wolfspeed CAB320M17XM3 1700 V 320 A XM3 half-bridge SiC datasheet (Si3N4 insulator, copper baseplate, high-bus-voltage >= 1000 Vdc inverter option)."
+
+    - id: wolfspeed_clb650m17hm3
+      supplier: Wolfspeed
+      grade: CLB650M17HM3 (1700 V 650 A 62 mm HM3 Common-Source SiC Module)
+      source_pdf: datasheets/power_electronics/Wolfspeed_CLB650M17HM3_1700V-SiC-Module.pdf
+      status: pdf_ingested
+      si_properties:
+        v_ds_max_v: 1700.0
+        i_d_tc25_a: 916.0
+        i_d_tc90_a: 694.0
+        r_ds_on_25c_ohm: 1.42e-3
+        r_ds_on_175c_ohm: 3.04e-3
+        r_th_jc_k_w: 0.054
+        t_vj_op_max_c: 175.0
+        p_d_max_25c_w: 2780.0
+        stray_inductance_h: 4.9e-9
+        isolation_voltage_60s_rms_v: 4000.0
+      curves: {}
+      notes: "10-page official Wolfspeed CLB650M17HM3 1700 V 650 A HM3 module datasheet (AlSiC baseplate, Si3N4 insulator, 4.9 nH stray inductance)."
+
+standards_and_regs: []
