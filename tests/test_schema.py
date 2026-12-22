@@ -579,7 +579,8 @@ def test_company_name_hygiene() -> None:
             compiled.append((idx, re.compile(pat_str, re.IGNORECASE)))
         except re.error as exc:
             pytest.fail(
-                f"Invalid regex in context/forbidden_patterns.txt at pattern index {idx}: {exc.msg}"
+                f"Invalid regex in context/forbidden_patterns.txt at pattern index {idx}: {exc.msg}",
+                pytrace=False,
             )
 
     text_exts = {".md", ".json", ".yaml", ".yml", ".py", ".toml", ".txt"}
@@ -589,13 +590,20 @@ def test_company_name_hygiene() -> None:
             continue
         rel = rel_bytes.decode("utf-8", errors="replace")
         for idx, pat in compiled:
-            assert pat.search(rel) is None, f"Forbidden pattern #{idx} matched tracked path: {rel}"
+            m = pat.search(rel)
+            if m is not None:
+                pytest.fail(
+                    f"Forbidden pattern #{idx} matched a tracked file path",
+                    pytrace=False,
+                )
         path = REPO_ROOT / rel
         if not path.is_file() or path.suffix.lower() not in text_exts:
             continue
         content = path.read_text(encoding="utf-8", errors="ignore")
         for idx, pat in compiled:
-            assert pat.search(content) is None, f"Forbidden pattern #{idx} matched content in: {rel}"
+            m = pat.search(content)
+            if m is not None:
+                pytest.fail(f"Forbidden pattern #{idx} matched in {rel}", pytrace=False)
 
 
 def test_schema_and_pydantic_loader_required_nullable_parity() -> None:

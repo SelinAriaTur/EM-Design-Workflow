@@ -1869,3 +1869,260 @@ def test_pre_dec047_flat_pdf_migration_present_and_absent(tmp_path: Path) -> Non
     assert upd_drop_lo.returncode == 0, upd_drop_lo.stderr
     man_after = yaml.safe_load((ds_c / "docs" / "references" / "references_links.yaml").read_text(encoding="utf-8"))
     assert not any("VAC_VACOFLUX-48" in e["path"] for e in man_after)
+
+
+@_REQUIRES_GIT_CHECKOUT
+def test_update_materials_no_prune_migrates_flat_pdfs_and_records_kept_pdfs(tmp_path: Path) -> None:
+    """C1: --no-prune still migrates flat pre-v2.3 PDFs and records kept deselected PDFs in the manifest."""
+    import shutil
+
+    repo_copy = tmp_path / "upstream_c1"
+    raw = subprocess.check_output(["git", "ls-files", "-z"], cwd=REPO_ROOT)
+    for rel_b in raw.split(b"\x00"):
+        if not rel_b:
+            continue
+        rel = rel_b.decode("utf-8")
+        src = REPO_ROOT / rel
+        if src.is_file():
+            dst = repo_copy / rel
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, dst)
+
+    subprocess.run(["git", "init", "-q", "-b", "main"], cwd=repo_copy, check=True)
+    subprocess.run(["git", "add", "-A"], cwd=repo_copy, check=True)
+    subprocess.run(
+        ["git", "-c", "user.name=Test", "-c", "user.email=test@local", "commit", "-qm", "snap"],
+        cwd=repo_copy,
+        check=True,
+    )
+
+    tata_rel = "datasheets/laminations/TataSteel_Hi-Lite-NO10-1270N_010mm.pdf"
+    fake_pdf = repo_copy / tata_rel
+    fake_pdf.parent.mkdir(parents=True, exist_ok=True)
+    pdf_v1 = b"%PDF-1.4\n%tata-c1-v1\n" + b"0" * 1200
+    pdf_v2 = b"%PDF-1.4\n%tata-c1-v2-different\n" + b"1" * 1200
+    fake_pdf.write_bytes(pdf_v1)
+
+    def _convert_to_flat_no_manifest(project_dir: Path, payload: bytes | None = None) -> Path:
+        ds_pdf = project_dir / "docs" / "references" / "datasheets" / fake_pdf.name
+        flat_pdf = project_dir / "docs" / "references" / fake_pdf.name
+        flat_pdf.write_bytes(ds_pdf.read_bytes() if payload is None else payload)
+        ds_pdf.unlink()
+        lock_file = project_dir / "library_lock.json"
+        lock = json.loads(lock_file.read_text(encoding="utf-8"))
+        for rec in lock["files"]:
+            if rec.get("target_path") == f"docs/references/datasheets/{fake_pdf.name}":
+                rec["target_path"] = f"docs/references/{fake_pdf.name}"
+        lock_file.write_text(json.dumps(lock, indent=2) + "\n", encoding="utf-8")
+        (project_dir / "docs" / "references" / "references_links.yaml").unlink()
+        return flat_pdf
+
+    # 1. Exact C1 repro: same SHA, upstream present, --no-prune
+    ds_same = tmp_path / "ds_c1_same"
+    boot_same = subprocess.run(
+        [
+            sys.executable,
+            "scripts/init_project.py",
+            "--target",
+            str(ds_same),
+            "--project-name",
+            "C1_Same",
+            "--materials",
+            "tatasteel_no10_1270n",
+            "--allow-dirty",
+        ],
+        cwd=repo_copy,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert boot_same.returncode == 0, boot_same.stderr
+    flat_same = _convert_to_flat_no_manifest(ds_same)
+    upd_same = subprocess.run(
+        [
+            sys.executable,
+            "scripts/init_project.py",
+            "--target",
+            str(ds_same),
+            "--update-materials",
+            "--materials",
+            "tatasteel_no10_1270n",
+            "--no-prune",
+            "--allow-dirty",
+        ],
+        cwd=repo_copy,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert upd_same.returncode == 0, upd_same.stderr
+    assert not flat_same.exists()
+    assert (ds_same / "docs" / "references" / "datasheets" / fake_pdf.name).is_file()
+    assert list((ds_same / "docs" / "references" / "rejected").glob("*.pdf")) == []
+    assert "Removed flat duplicate" in upd_same.stderr
+    chk_same = subprocess.run(
+        [sys.executable, "-m", "pytest", "tests/test_references_links.py", "-q"],
+        cwd=ds_same,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert chk_same.returncode == 0, chk_same.stdout + "\n" + chk_same.stderr
+
+    # 2. Different SHA flat PDF with --no-prune -> moved to rejected/ and manifest valid
+    ds_diff = tmp_path / "ds_c1_diff"
+    boot_diff = subprocess.run(
+        [
+            sys.executable,
+            "scripts/init_project.py",
+            "--target",
+            str(ds_diff),
+            "--project-name",
+            "C1_Diff",
+            "--materials",
+            "tatasteel_no10_1270n",
+            "--allow-dirty",
+        ],
+        cwd=repo_copy,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert boot_diff.returncode == 0, boot_diff.stderr
+    flat_diff = _convert_to_flat_no_manifest(ds_diff, payload=pdf_v2)
+    upd_diff = subprocess.run(
+        [
+            sys.executable,
+            "scripts/init_project.py",
+            "--target",
+            str(ds_diff),
+            "--update-materials",
+            "--materials",
+            "tatasteel_no10_1270n",
+            "--no-prune",
+            "--allow-dirty",
+        ],
+        cwd=repo_copy,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert upd_diff.returncode == 0, upd_diff.stderr
+    assert not flat_diff.exists()
+    assert "Moved superseded revision" in upd_diff.stderr
+    rej_diff = list((ds_diff / "docs" / "references" / "rejected").glob("*.pdf"))
+    assert len(rej_diff) == 1 and rej_diff[0].read_bytes() == pdf_v2
+    chk_diff = subprocess.run(
+        [sys.executable, "-m", "pytest", "tests/test_references_links.py", "-q"],
+        cwd=ds_diff,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert chk_diff.returncode == 0, chk_diff.stdout + "\n" + chk_diff.stderr
+
+    # 3. Upstream PDF absent (link-only) with --no-prune -> moved to datasheets/
+    ds_abs = tmp_path / "ds_c1_absent"
+    boot_abs = subprocess.run(
+        [
+            sys.executable,
+            "scripts/init_project.py",
+            "--target",
+            str(ds_abs),
+            "--project-name",
+            "C1_Absent",
+            "--materials",
+            "tatasteel_no10_1270n",
+            "--allow-dirty",
+        ],
+        cwd=repo_copy,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert boot_abs.returncode == 0, boot_abs.stderr
+    flat_abs = _convert_to_flat_no_manifest(ds_abs)
+    fake_pdf.unlink()
+    upd_abs = subprocess.run(
+        [
+            sys.executable,
+            "scripts/init_project.py",
+            "--target",
+            str(ds_abs),
+            "--update-materials",
+            "--materials",
+            "tatasteel_no10_1270n",
+            "--no-prune",
+            "--allow-dirty",
+        ],
+        cwd=repo_copy,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert upd_abs.returncode == 0, upd_abs.stderr
+    assert not flat_abs.exists()
+    assert (ds_abs / "docs" / "references" / "datasheets" / fake_pdf.name).is_file()
+    assert list((ds_abs / "docs" / "references" / "rejected").glob("*.pdf")) == []
+    chk_abs = subprocess.run(
+        [sys.executable, "-m", "pytest", "tests/test_references_links.py", "-q"],
+        cwd=ds_abs,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert chk_abs.returncode == 0, chk_abs.stdout + "\n" + chk_abs.stderr
+
+    # 4. Deselected PDF kept on disk with --no-prune and no prior manifest -> kept & recorded
+    fake_pdf.write_bytes(pdf_v1)
+    ds_kept = tmp_path / "ds_c1_kept"
+    boot_kept = subprocess.run(
+        [
+            sys.executable,
+            "scripts/init_project.py",
+            "--target",
+            str(ds_kept),
+            "--project-name",
+            "C1_Kept",
+            "--materials",
+            "tatasteel_no10_1270n",
+            "--allow-dirty",
+        ],
+        cwd=repo_copy,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert boot_kept.returncode == 0, boot_kept.stderr
+    (ds_kept / "docs" / "references" / "references_links.yaml").unlink()
+    tata_csvs = sorted((ds_kept / "data" / "materials").glob("tatasteel_no10_*.csv"))
+    assert tata_csvs
+    upd_kept = subprocess.run(
+        [
+            sys.executable,
+            "scripts/init_project.py",
+            "--target",
+            str(ds_kept),
+            "--update-materials",
+            "--materials",
+            "vac_vacodur_49",
+            "--no-prune",
+            "--allow-dirty",
+        ],
+        cwd=repo_copy,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert upd_kept.returncode == 0, upd_kept.stderr
+    assert (ds_kept / "docs" / "references" / "datasheets" / fake_pdf.name).is_file()
+    assert list((ds_kept / "docs" / "references" / "rejected").glob("*.pdf")) == []
+    assert all(csv_path.is_file() for csv_path in tata_csvs)
+    chk_kept = subprocess.run(
+        [sys.executable, "-m", "pytest", "tests/test_references_links.py", "-q"],
+        cwd=ds_kept,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert chk_kept.returncode == 0, chk_kept.stdout + "\n" + chk_kept.stderr

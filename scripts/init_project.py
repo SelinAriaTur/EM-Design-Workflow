@@ -719,7 +719,9 @@ def update_project_materials(
     """Sync locked materials/standards and library_lock.json in an existing project repo.
 
     Any omitted selection list (``None``) carries over the prior lock selection.
-    Never overwrites user-authored docs/, config/design_requirements.json, src/, tests/, or .git/.
+    Moves locked PDFs within docs/references/ (to datasheets/, regulations/, or rejected/)
+    and syncs docs/references/references_links.yaml; never overwrites
+    docs/Baseline_Requirements_Master.md, config/design_requirements.json, src/, tests/, or .git/.
     """
     resolved_target = target.resolve()
     old_lock = _validate_existing_em_project(resolved_target)
@@ -754,82 +756,87 @@ def update_project_materials(
         set(old_standards) - set(effective_standards)
     )
     date_tag = datetime.now(timezone.utc).strftime("%Y%m%d")
-    if prune_removed:
-        old_entry_by_target: dict[str, dict[str, Any]] = {}
-        for section in ("files", "link_only_pdfs"):
-            for entry in old_lock.get(section, []):
-                tpath = entry.get("target_path")
-                if isinstance(tpath, str) and tpath:
-                    old_entry_by_target[tpath] = entry
-        old_targets = set(old_entry_by_target)
-        new_targets = {
-            e["target_path"] for e in locked_files if "target_path" in e
-        } | {
-            e["target_path"] for e in link_only_pdfs if "target_path" in e
-        }
-        new_pdf_by_name = {
-            Path(rel).name: rel for rel in new_targets if rel.lower().endswith(".pdf")
-        }
-        for rel in sorted(old_targets - new_targets):
-            old_rec = old_entry_by_target.get(rel)
-            origin = str((old_rec or {}).get("origin", ""))
-            item_id = origin.split(":", 1)[1] if ":" in origin else ""
-            is_deselected = item_id in removed_ids
-            candidate = (resolved_target / rel).resolve()
-            if not (resolved_target in candidate.parents and candidate.is_file()):
-                if rel.lower().endswith(".pdf") and is_deselected:
-                    removed_manifest_paths.add(rel)
-                continue
-            if rel.lower().endswith(".pdf"):
-                if (
-                    rel.startswith("docs/references/")
-                    and Path(rel).parent.as_posix() == "docs/references"
-                    and candidate.name in new_pdf_by_name
-                ):
-                    migrated_rel = new_pdf_by_name[candidate.name]
-                    migrated_dest = (resolved_target / migrated_rel).resolve()
-                    if not migrated_dest.exists():
-                        migrated_dest.parent.mkdir(parents=True, exist_ok=True)
-                        shutil.move(str(candidate), str(migrated_dest))
-                        moved_pdfs.append((rel, migrated_rel, old_rec))
-                        print(f"Moved PDF: {rel} -> {migrated_rel}", file=sys.stderr)
-                    elif _sha256_file(candidate) == _sha256_file(migrated_dest):
-                        candidate.unlink()
-                        removed_manifest_paths.add(rel)
-                        print(
-                            f"Removed flat duplicate: {rel} (matches {migrated_rel})",
-                            file=sys.stderr,
-                        )
-                    else:
-                        rejected_rel, dest, same_sha = _resolve_rejected_pdf_dest(
-                            resolved_target, candidate, date_tag
-                        )
-                        if same_sha:
-                            candidate.unlink()
-                        else:
-                            dest.parent.mkdir(parents=True, exist_ok=True)
-                            shutil.move(str(candidate), str(dest))
-                        moved_pdfs.append((rel, rejected_rel, old_rec))
-                        print(
-                            f"Moved superseded revision: {rel} -> {rejected_rel}",
-                            file=sys.stderr,
-                        )
-                    continue
+    old_entry_by_target: dict[str, dict[str, Any]] = {}
+    for section in ("files", "link_only_pdfs"):
+        for entry in old_lock.get(section, []):
+            tpath = entry.get("target_path")
+            if isinstance(tpath, str) and tpath:
+                old_entry_by_target[tpath] = entry
+    old_targets = set(old_entry_by_target)
+    new_targets = {
+        e["target_path"] for e in locked_files if "target_path" in e
+    } | {
+        e["target_path"] for e in link_only_pdfs if "target_path" in e
+    }
+    new_pdf_by_name = {
+        Path(rel).name: rel for rel in new_targets if rel.lower().endswith(".pdf")
+    }
+    for rel in sorted(old_targets - new_targets):
+        old_rec = old_entry_by_target.get(rel)
+        origin = str((old_rec or {}).get("origin", ""))
+        item_id = origin.split(":", 1)[1] if ":" in origin else ""
+        is_deselected = item_id in removed_ids
+        is_flat_migration = (
+            rel.lower().endswith(".pdf")
+            and rel.startswith("docs/references/")
+            and Path(rel).parent.as_posix() == "docs/references"
+            and Path(rel).name in new_pdf_by_name
+        )
+        candidate = (resolved_target / rel).resolve()
+        if not (resolved_target in candidate.parents and candidate.is_file()):
+            if rel.lower().endswith(".pdf") and (is_flat_migration or (prune_removed and is_deselected)):
+                removed_manifest_paths.add(rel)
+            continue
+        if is_flat_migration:
+            migrated_rel = new_pdf_by_name[candidate.name]
+            migrated_dest = (resolved_target / migrated_rel).resolve()
+            if not migrated_dest.exists():
+                migrated_dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.move(str(candidate), str(migrated_dest))
+                moved_pdfs.append((rel, migrated_rel, old_rec))
+                print(f"Moved PDF: {rel} -> {migrated_rel}", file=sys.stderr)
+            elif _sha256_file(candidate) == _sha256_file(migrated_dest):
+                candidate.unlink()
+                removed_manifest_paths.add(rel)
+                print(
+                    f"Removed flat duplicate: {rel} (matches {migrated_rel})",
+                    file=sys.stderr,
+                )
+            else:
                 rejected_rel, dest, same_sha = _resolve_rejected_pdf_dest(
                     resolved_target, candidate, date_tag
                 )
-                if candidate != dest:
-                    if same_sha:
-                        candidate.unlink()
-                    else:
-                        dest.parent.mkdir(parents=True, exist_ok=True)
-                        shutil.move(str(candidate), str(dest))
-                    moved_pdfs.append((rel, rejected_rel, old_rec))
-                    label = "Moved deselected PDF" if is_deselected else "Moved superseded PDF"
-                    print(f"{label}: {rel} -> {rejected_rel}", file=sys.stderr)
-            else:
-                candidate.unlink()
-                print(f"Pruned removed file: {rel}", file=sys.stderr)
+                if same_sha:
+                    candidate.unlink()
+                else:
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.move(str(candidate), str(dest))
+                moved_pdfs.append((rel, rejected_rel, old_rec))
+                print(
+                    f"Moved superseded revision: {rel} -> {rejected_rel}",
+                    file=sys.stderr,
+                )
+            continue
+        if not prune_removed:
+            if rel.lower().endswith(".pdf"):
+                moved_pdfs.append((rel, rel, old_rec))
+            continue
+        if rel.lower().endswith(".pdf"):
+            rejected_rel, dest, same_sha = _resolve_rejected_pdf_dest(
+                resolved_target, candidate, date_tag
+            )
+            if candidate != dest:
+                if same_sha:
+                    candidate.unlink()
+                else:
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.move(str(candidate), str(dest))
+                moved_pdfs.append((rel, rejected_rel, old_rec))
+                label = "Moved deselected PDF" if is_deselected else "Moved superseded PDF"
+                print(f"{label}: {rel} -> {rejected_rel}", file=sys.stderr)
+        else:
+            candidate.unlink()
+            print(f"Pruned removed file: {rel}", file=sys.stderr)
 
     _sync_references_links_yaml(
         resolved_target,
@@ -899,12 +906,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--update-materials",
         action="store_true",
-        help="Sync locked materials/standards and library_lock.json in an existing project repo without overwriting docs/ or config/.",
+        help="Sync locked materials/standards and library_lock.json in an existing project repo (moves locked PDFs within docs/references/ to datasheets/, regulations/, or rejected/ and syncs references_links.yaml; never overwrites Baseline, config, src/, or tests/).",
     )
     parser.add_argument(
         "--no-prune",
         action="store_true",
-        help="With --update-materials, keep previously locked files on disk instead of removing deselected ones.",
+        help="With --update-materials, keep deselected locked files on disk instead of pruning CSVs or moving deselected PDFs to rejected/ (still migrates flat pre-v2.3 PDF paths).",
     )
     parser.add_argument(
         "--clear",
