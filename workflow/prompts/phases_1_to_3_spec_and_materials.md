@@ -105,7 +105,7 @@ Evaluate Br, HcJ, and H_k / H_D5 across cold (t_ambient_min_c) and hot (180-250 
 Compare air-gap shear stress / torque density, rotor eddy-current management, saliency/field-weakening CPSR, UCG back-EMF vs. ASC fault current, axial step-skew (axial_skew_steps), and structural containment (CFRP sleeve dual-extreme cold/hot preload & cure_temp_c for inner-rotor SPM vs. outer-rotor steel ring vs. IPM steel bridges) at overspeed.
 
 5. Phase-Count, Winding Connection & Inverter Architecture Trade-Off: 3-Phase vs. Asymmetric 6-Phase (Dual 3-Phase, 30° Shift)
-Evaluate regulatory legality, DC-link capacitor mass savings via interleaved PWM, 5th/7th MMF harmonic cancellation, SiC current splitting, winding_connection (star_isolated to block zero-sequence currents vs. delta), parallel_paths_max symmetry, and added busbar/sensor/control complexity.
+Evaluate regulatory legality, DC-link capacitor mass savings via interleaved PWM, 5th/7th MMF harmonic cancellation, SiC current splitting, winding_connection (star_isolated to block zero-sequence currents vs. delta), parallel_paths_max symmetry, and added busbar/sensor/control complexity. Reconcile Gate 1 `[Engineering Assumption — Gate 1]` `i_phase_max_arms` / `i_phase_cont_arms` against the locked power-module datasheet's actual AC/switching thermal SOA (`R_DS,on(Tj)`, `E_sw`, `f_sw`, `R_th,jc + R_th,cf` — never equating static DC `I_D` to `A_rms`) and sanity-check two-point `(base_speed_rpm, peak_active_power_w, I_max)` ↔ `(max_operating_speed_rpm, continuous_active_power_w, I_cont)` reachability at `V_dc_min`.
 
 6. Winding, Conductor, Insulation (PDIV) & Cooling Trade-Off: Compacted Litz vs. Hairpin vs. Stranded
 Evaluate coils_per_slot_layers (1 vs. 2), net k_cu (after slot liner, separator, wedge, cooling channel), high-frequency k_AC = R_AC / R_DC, end-winding overhang vs. stack length budget, SiC dV/dt PDIV margin, stator bore oil-containment sleeve (if direct oil), and cooling architecture (jacket vs. end-winding spray vs. direct in-slot oil) allowable current density, bulk/wall-film temperature limits, and hotspot margin.
@@ -160,7 +160,7 @@ Important Stage 3 Boundary: Motor sizing (L_d, L_q, psi_f) has NOT been executed
 # Prompt 3.2: Antigravity - Write & Validate Frozen SI Config (Schema v2.3)
 Strict Source Precedence: 1. docs/Baseline_Requirements_Master.md 2. Active docs/references/{regulations,assumptions}/ 3. Active docs/references/datasheets/ (ignore docs/references/rejected/).
 
-Write config/design_requirements.json directly on disk following the Schema v2.3 contract below (additionalProperties: false) and immediately validate it against config/design_requirements.schema.json and src/config_loader.py (python3 -m pytest). All numeric values MUST be raw SI units (m, kg, s, A, T, Pa, K/degC, W, Hz, Ohm*m).
+Write config/design_requirements.json directly on disk following the Schema v2.3 contract below (additionalProperties: false) and immediately validate it with `python3 scripts/validate_config.py` (which enforces Schema v2.3, SI unit plausibility, and zero-geometry Gate 3 physics feasibility pre-checks) and `python3 -m pytest`. All numeric values MUST be raw SI units (m, kg, s, A, T, Pa, K/degC, W, Hz, Ohm*m).
 Use amplitude-invariant Park peak currents (i_d_pk_a, i_q_pk_a) and SVPWM-normalized modulation index (V_ll_pk = m_i * V_dc, linear max 1.0, six-step ceiling 1.1027).
 
 Include these 12 required top-level keys (plus optional "library_provenance" and optional v2.3 multi-physics fields):
@@ -182,4 +182,5 @@ Mandatory config_loader.py Invariant Checklist before emitting JSON:
 - Output null ONLY for intentional sweep variables and list their exact dotted keys in "open_parameters_for_sweep".
 - operating_points: "drive" requires torque_nm >= 0, "regen" requires torque_nm <= 0, speed_rpm <= max_operating_speed_rpm, and weights sum to 1.0.
 - permanent_magnet & faults: remanence_br_tmax_t and coercivity_hcj_tmax_a_m must agree with linear %/100 shifts from 20 °C within 15% / 25% (knee_field_hk_tmax_a_m <= coercivity_hcj_tmax_a_m), and every fixed_vector fault case must obey hypot(i_d_pk_a, i_q_pk_a) <= sqrt(2) * i_phase_max_arms.
+- Gate 3 zero-geometry physics feasibility pre-checks (`python3 scripts/validate_config.py`): resolve all feasibility errors and review every feasibility warning covering apparent-power ceiling at `v_dc_bus_min_v`, dimensionless two-point d-q voltage-speed reachability, `f_sw / f_e,max` pole-pair room, `T_pk / M_active` & `D^2*L` packaging envelope, and cooling-vs-`J_cu` alignment before Gate 3 freeze.
 ````
