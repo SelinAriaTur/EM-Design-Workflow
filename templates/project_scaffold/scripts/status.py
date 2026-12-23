@@ -475,7 +475,7 @@ def collect_status(project_root: Path = PROJECT_ROOT, *, run_smoke: bool = False
             suffix = up_rel[len("docs/workflow/_upstream/"):]
             local_rel = suffix if suffix.startswith(".agents/") else f"docs/workflow/{suffix}"
             choices.append(
-                f"take upstream: copy {up_rel} over {local_rel}; "
+                f"take upstream: mv {up_rel} {local_rel}; "
                 "keep your version: merge what you want, then delete the _upstream copy"
             )
         if n_up == 1:

@@ -239,8 +239,8 @@ def test_unrecorded_earlier_prompt_and_pending_upstream_updates(tmp_path: Path) 
     assert "Prompt 1.1 not recorded – if you ran it: python3 scripts/status.py --complete 1.1" in txt1
     assert "1 upstream prompt update pending review" in txt1
     assert (
-        "take upstream: copy docs/workflow/_upstream/prompts/1.2_compliance_matrix.md "
-        "over docs/workflow/prompts/1.2_compliance_matrix.md"
+        "take upstream: mv docs/workflow/_upstream/prompts/1.2_compliance_matrix.md "
+        "docs/workflow/prompts/1.2_compliance_matrix.md"
     ) in txt1
     assert "keep your version: merge what you want, then delete the _upstream copy" in txt1
 
@@ -248,8 +248,8 @@ def test_unrecorded_earlier_prompt_and_pending_upstream_updates(tmp_path: Path) 
     txt2 = st.format_status(st.collect_status(proj))
     assert "2 upstream prompt updates pending review" in txt2
     assert (
-        "take upstream: copy docs/workflow/_upstream/prompts/2.2_material_topology_brief.md "
-        "over docs/workflow/prompts/2.2_material_topology_brief.md"
+        "take upstream: mv docs/workflow/_upstream/prompts/2.2_material_topology_brief.md "
+        "docs/workflow/prompts/2.2_material_topology_brief.md"
     ) in txt2
 
 

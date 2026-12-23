@@ -1437,7 +1437,7 @@ def update_project_materials(
                 print(
                     f"Locally modified workflow file skipped: {rel} "
                     f"(wrote upstream copy to {sib_rel}; "
-                    f"take upstream: copy {sib_rel} over {rel}; "
+                    f"take upstream: mv {sib_rel} {rel}; "
                     f"keep your version: merge what you want, then delete the _upstream copy).",
                     file=sys.stderr,
                 )
@@ -1452,9 +1452,20 @@ def update_project_materials(
             }
             updated_wf_count += 1
         scaffold_files_list = [sf_by_path[k] for k in sorted(sf_by_path)]
+        upstream_dir = resolved_target / "docs" / "workflow" / "_upstream"
+        pending_upstream_count = (
+            sum(1 for p in upstream_dir.rglob("*") if p.is_file())
+            if upstream_dir.is_dir()
+            else 0
+        )
+        pending_suffix = (
+            f", {pending_upstream_count} pending review in docs/workflow/_upstream/"
+            if pending_upstream_count > 0
+            else ""
+        )
         print(
             f"Refreshed docs/workflow/ & Antigravity prompt skills: "
-            f"{updated_wf_count} updated, {skipped_wf_count} conflict(s) skipped.",
+            f"{updated_wf_count} updated, {skipped_wf_count} conflict(s) skipped{pending_suffix}.",
             file=sys.stderr,
         )
 

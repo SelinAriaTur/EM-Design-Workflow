@@ -2451,8 +2451,8 @@ def test_workflow_bundle_mission_brief_skills_and_refresh_flag(tmp_path: Path) -
     p12_up = target / "docs" / "workflow" / "_upstream" / "prompts" / "1.2_compliance_matrix.md"
     assert p12_up.is_file() and "# Prompt 1.2:" in p12_up.read_text(encoding="utf-8")
     assert (
-        "take upstream: copy docs/workflow/_upstream/prompts/1.2_compliance_matrix.md "
-        "over docs/workflow/prompts/1.2_compliance_matrix.md"
+        "take upstream: mv docs/workflow/_upstream/prompts/1.2_compliance_matrix.md "
+        "docs/workflow/prompts/1.2_compliance_matrix.md"
     ) in upd_ref.stderr
     assert "keep your version: merge what you want, then delete the _upstream copy" in upd_ref.stderr
     # Ensure docs/workflow/prompts/ has only ONE 1.2_*.md file (never shadowed by *.upstream.md)
@@ -2468,8 +2468,8 @@ def test_workflow_bundle_mission_brief_skills_and_refresh_flag(tmp_path: Path) -
     )
     assert "1 upstream prompt update pending review" in st_up.stdout
     assert (
-        "take upstream: copy docs/workflow/_upstream/prompts/1.2_compliance_matrix.md "
-        "over docs/workflow/prompts/1.2_compliance_matrix.md"
+        "take upstream: mv docs/workflow/_upstream/prompts/1.2_compliance_matrix.md "
+        "docs/workflow/prompts/1.2_compliance_matrix.md"
     ) in st_up.stdout
     assert "keep your version: merge what you want, then delete the _upstream copy" in st_up.stdout
 
@@ -2985,7 +2985,7 @@ def test_refresh_workflow_three_way_compare(
     err = capsys.readouterr().err
     assert f"Locally modified workflow file skipped: {rel_22}" in err
     assert (
-        f"take upstream: copy docs/workflow/_upstream/prompts/2.2_material_topology_brief.md over {rel_22}"
+        f"take upstream: mv docs/workflow/_upstream/prompts/2.2_material_topology_brief.md {rel_22}"
     ) in err
     assert "keep your version: merge what you want, then delete the _upstream copy" in err
     assert p22.read_text(encoding="utf-8") == tailored_22
@@ -2997,23 +2997,24 @@ def test_refresh_workflow_three_way_compare(
     )
     assert "1 upstream prompt update pending review" in st_conflict.stdout
     assert (
-        f"take upstream: copy docs/workflow/_upstream/prompts/2.2_material_topology_brief.md over {rel_22}"
+        f"take upstream: mv docs/workflow/_upstream/prompts/2.2_material_topology_brief.md {rel_22}"
     ) in st_conflict.stdout
     assert "keep your version: merge what you want, then delete the _upstream copy" in st_conflict.stdout
 
-    # L1: Refreshing again WITHOUT deleting the copy keeps warning and does not re-skip
+    # L1/M2: Refreshing again WITHOUT deleting the copy keeps warning, does not re-skip, and reports pending count
     init_mod.update_project_materials(
         target=target, allow_dirty=True, refresh_workflow=True
     )
     err = capsys.readouterr().err
     assert "Locally modified workflow file skipped" not in err
+    assert "0 updated, 0 conflict(s) skipped, 1 pending review in docs/workflow/_upstream/." in err
     assert up_22.is_file() and up_22.read_bytes() == upstream_22_v2
     st_still_pending = subprocess.run(
         [sys.executable, "scripts/status.py"], cwd=target, capture_output=True, text=True, check=False
     )
     assert "1 upstream prompt update pending review" in st_still_pending.stdout
 
-    # L1: Merge upstream into local (keeping tailoring) and delete _upstream copy -> silent refresh
+    # L1/M2: Merge upstream into local (keeping tailoring) and delete _upstream copy -> silent refresh, no pending suffix
     merged_22 = tailored_22 + "\n# merged upstream v2 update for 2.2\n"
     p22.write_text(merged_22, encoding="utf-8")
     up_22.unlink()
@@ -3026,6 +3027,8 @@ def test_refresh_workflow_three_way_compare(
     )
     err = capsys.readouterr().err
     assert "Locally modified workflow file skipped" not in err
+    assert "0 updated, 0 conflict(s) skipped." in err
+    assert "pending review in docs/workflow/_upstream/" not in err
     assert p22.read_text(encoding="utf-8") == merged_22
     assert not (target / "docs" / "workflow" / "_upstream").exists()
     st_merged = subprocess.run(
@@ -3056,13 +3059,20 @@ def test_refresh_workflow_three_way_compare(
     )
     assert "1 upstream prompt update pending review" in st_v3.stdout
 
-    # 4. User resolves conflict by adopting upstream (local == upstream) -> base SHA updated, stale copy deleted
-    p22.write_bytes(upstream_22_v3)
+    # 4. M1: User takes upstream by moving _upstream copy over local -> status clears immediately before any refresh
+    up_22.replace(p22)
+    st_after_mv = subprocess.run(
+        [sys.executable, "scripts/status.py"], cwd=target, capture_output=True, text=True, check=False
+    )
+    assert "upstream prompt update" not in st_after_mv.stdout
+
     init_mod.update_project_materials(
         target=target, allow_dirty=True, refresh_workflow=True
     )
-    capsys.readouterr()
-    assert not (target / "docs" / "workflow" / "_upstream").exists()
+    err = capsys.readouterr().err
+    assert "0 updated, 0 conflict(s) skipped." in err
+    assert "pending review in docs/workflow/_upstream/" not in err
+    assert not [p for p in (target / "docs" / "workflow" / "_upstream").rglob("*") if p.is_file()]
     lock_resolved = json.loads((target / "library_lock.json").read_text(encoding="utf-8"))
     rec_22 = next(e for e in lock_resolved["scaffold_files"] if e["target_path"] == rel_22)
     assert rec_22["sha256"] == hashlib.sha256(upstream_22_v3).hexdigest()
@@ -3079,7 +3089,8 @@ def test_refresh_workflow_three_way_compare(
     )
     err = capsys.readouterr().err
     assert "Locally modified workflow file skipped" not in err
-    assert not (target / "docs" / "workflow" / "_upstream").exists()
+    assert "pending review in docs/workflow/_upstream/" not in err
+    assert not [p for p in (target / "docs" / "workflow" / "_upstream").rglob("*") if p.is_file()]
 
 
 def test_refresh_workflow_force_only_replaces_conflicts(
