@@ -382,6 +382,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.checked_online and url is None:
             raise ValueError("--checked-online requires --url https://...")
 
+        access_inherited = False
         if args.access is not None:
             access = args.access
         elif (
@@ -390,6 +391,7 @@ def main(argv: list[str] | None = None) -> int:
             and existing_entry["access"].strip()
         ):
             access = existing_entry["access"].strip()
+            access_inherited = True
         else:
             access = "public_direct" if url else "unknown"
         if access not in vm.VALID_ACCESS_MODES:
@@ -397,6 +399,11 @@ def main(argv: list[str] | None = None) -> int:
                 f"Invalid --access {access!r}. Valid modes: {', '.join(sorted(vm.VALID_ACCESS_MODES))}."
             )
         if url is None and access not in _URL_OPTIONAL_ACCESS_MODES:
+            if access_inherited:
+                raise ValueError(
+                    f"access {access!r} (inherited from catalog entry {entry_id!r}) requires --url https://...; "
+                    "pass --url or override with --access on_request|unknown."
+                )
             raise ValueError(
                 f"--access {access!r} requires --url https://... (use 'on_request' or 'unknown' when url is omitted)."
             )

@@ -377,3 +377,33 @@ def test_rejects_tiny_pdf_and_rolls_back_on_validator_failure(
     assert (root / "data" / "materials" / "catalog.yaml").read_text(encoding="utf-8") == cat_before
     assert (root / "datasheets" / "datasheet_links.yaml").read_text(encoding="utf-8") == links_before
 
+
+def test_inherited_registration_access_without_url_gives_clear_error(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = _make_temp_repo(tmp_path)
+    cat_before = (root / "data" / "materials" / "catalog.yaml").read_text(encoding="utf-8")
+    links_before = (root / "datasheets" / "datasheet_links.yaml").read_text(encoding="utf-8")
+    drop = root / "datasheets" / "inbox" / "hiperco_no_url.pdf"
+    _make_pdf(drop, b"%PDF-1.4\n%hiperco-no-url\n" + b"h" * 1500)
+
+    rc = ad.main(
+        [
+            "--repo-root",
+            str(root),
+            "--id",
+            "carpenter_hiperco_50",
+            "--keyspec",
+            "CoFe",
+        ]
+    )
+    err = capsys.readouterr().err
+    assert rc == 1
+    assert "inherited from catalog entry 'carpenter_hiperco_50'" in err
+    assert "--url" in err
+    assert "--access on_request|unknown" in err
+    assert drop.is_file()
+    assert (root / "data" / "materials" / "catalog.yaml").read_text(encoding="utf-8") == cat_before
+    assert (root / "datasheets" / "datasheet_links.yaml").read_text(encoding="utf-8") == links_before
+
+
