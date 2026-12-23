@@ -895,6 +895,13 @@ materials:
       curves: {}
       notes: "High-strength aerospace housing/end-bell aluminium alloy TDS."
 
+    - id: ti_6al_4v
+      supplier: Titanium Supplier (TBD)
+      grade: Ti-6Al-4V Grade 5 Titanium Alloy
+      status: wanted
+      access: public_page
+      notes: "Wanted datasheet for Grade 5 Ti-6Al-4V non-magnetic rotor hub and high-specific-strength mechanical components (density, yield, modulus, CTE)."
+
   power_electronics:
     - id: infineon_fs03mr12a6ma1b
       supplier: Infineon Technologies

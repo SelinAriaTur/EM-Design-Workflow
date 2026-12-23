@@ -102,6 +102,18 @@ def _validate_cross_field_invariants(cfg: dict[str, Any]) -> list[str]:
 
     if not (elec["v_dc_bus_min_v"] <= elec["v_dc_bus_nominal_v"] <= elec["v_dc_bus_max_v"]):
         errors.append("DC-bus limits must satisfy min <= nominal <= max.")
+    v_reg = elec.get("v_dc_bus_regen_v")
+    if v_reg is not None and not (elec["v_dc_bus_min_v"] <= v_reg <= elec["v_dc_bus_max_v"]):
+        errors.append("v_dc_bus_regen_v must lie in [v_dc_bus_min_v, v_dc_bus_max_v].")
+    asc_lim = elec.get("asc_current_limit_arms")
+    asc_pol = elec.get("asc_policy", "sustained")
+    if asc_lim is not None:
+        if asc_lim > elec["i_phase_max_arms"]:
+            errors.append("asc_current_limit_arms cannot exceed i_phase_max_arms.")
+        if asc_pol == "sustained" and asc_lim > elec["i_phase_cont_arms"]:
+            errors.append("asc_current_limit_arms cannot exceed i_phase_cont_arms under sustained ASC.")
+    if asc_pol == "time_limited" and elec.get("asc_duration_s") is None:
+        errors.append("asc_duration_s is required when asc_policy == 'time_limited'.")
     if env["max_outer_diameter_m"] <= 2.0 * env["stator_housing_radial_thickness_m"]:
         errors.append("max_outer_diameter_m must exceed 2 * stator_housing_radial_thickness_m.")
     if env["base_speed_rpm"] > env["max_operating_speed_rpm"]:
@@ -110,6 +122,17 @@ def _validate_cross_field_invariants(cfg: dict[str, Any]) -> list[str]:
         errors.append("stator_steel.lamination_thickness_m violates min_steel_lamination_thickness_m floor.")
     if duty["continuous_active_power_w"] > elec["peak_active_power_w"]:
         errors.append("continuous_active_power_w cannot exceed peak_active_power_w.")
+    plane = duty.get("power_measurement_plane", "shaft")
+    eta_em = duty.get("efficiency_est", 0.96)
+    if plane == "shaft":
+        p_drv_lim = elec["peak_active_power_w"]
+        p_reg_lim = duty["peak_regen_power_w"]
+    else:
+        eta_inv = duty.get("inverter_efficiency_est")
+        if eta_inv is None:
+            eta_inv = 0.985 if plane == "ress" else 1.0
+        p_drv_lim = elec["peak_active_power_w"] * eta_em * eta_inv
+        p_reg_lim = duty["peak_regen_power_w"] / (eta_em * eta_inv)
     for op in duty["operating_points"]:
         if op["speed_rpm"] > env["max_operating_speed_rpm"]:
             errors.append(f"{op['point_id']}: speed_rpm exceeds max_operating_speed_rpm.")
@@ -117,12 +140,12 @@ def _validate_cross_field_invariants(cfg: dict[str, Any]) -> list[str]:
         if op["mode"] == "drive":
             if op["torque_nm"] < 0.0:
                 errors.append(f"{op['point_id']}: drive operating point cannot have negative torque.")
-            if p_op_w > elec["peak_active_power_w"] * 1.01:
+            if p_op_w > p_drv_lim * 1.01:
                 errors.append(f"{op['point_id']}: drive power exceeds peak_active_power_w.")
         else:
             if op["torque_nm"] > 0.0:
                 errors.append(f"{op['point_id']}: regen operating point cannot have positive torque.")
-            if p_op_w > duty["peak_regen_power_w"] * 1.01:
+            if p_op_w > p_reg_lim * 1.01:
                 errors.append(f"{op['point_id']}: regen power exceeds peak_regen_power_w.")
     if elec["i_phase_cont_arms"] > elec["i_phase_max_arms"]:
         errors.append("i_phase_cont_arms cannot exceed i_phase_max_arms.")

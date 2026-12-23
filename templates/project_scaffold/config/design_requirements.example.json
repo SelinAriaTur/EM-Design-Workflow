@@ -34,13 +34,13 @@
     "banned_materials": ["beryllium"]
   },
   "duty_cycle_and_objectives": {
-    "continuous_active_power_w": 180000.0,
-    "peak_regen_power_w": 350000.0,
+    "continuous_active_power_w": 100000.0,
+    "peak_regen_power_w": 160000.0,
     "peak_pulse_duration_s": 10.0,
     "operating_points": [
-      {"point_id": "OP1_LAUNCH", "speed_rpm": 7000.0, "torque_nm": 470.0, "weight": 0.35, "mode": "drive"},
-      {"point_id": "OP2_CRUISE", "speed_rpm": 16000.0, "torque_nm": 150.0, "weight": 0.45, "mode": "drive"},
-      {"point_id": "OP3_REGEN", "speed_rpm": 14000.0, "torque_nm": -235.0, "weight": 0.20, "mode": "regen"}
+      {"point_id": "OP1_LAUNCH", "speed_rpm": 7000.0, "torque_nm": 215.0, "weight": 0.35, "mode": "drive"},
+      {"point_id": "OP2_CRUISE", "speed_rpm": 16000.0, "torque_nm": 60.0, "weight": 0.45, "mode": "drive"},
+      {"point_id": "OP3_REGEN", "speed_rpm": 14000.0, "torque_nm": -108.0, "weight": 0.20, "mode": "regen"}
     ],
     "mass_equivalence_kg_per_kw_loss": 0.6,
     "housing_mass_overhead_ratio": 0.45
@@ -56,7 +56,7 @@
     "min_pwm_to_fund_ratio": 12.0,
     "ucg_safe_state": "active_short_circuit",
     "pdiv_min_v_pk": 2500.0,
-    "peak_active_power_w": 350000.0,
+    "peak_active_power_w": 160000.0,
     "num_phases": 3,
     "winding_set_shift_deg": 0.0,
     "max_voltage_overshoot_factor": 1.6,

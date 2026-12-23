@@ -16,13 +16,13 @@
 
 ## 2. Operating Domain, Mission Duty Cycle & Inverter Interface
 - **Speed Envelope:** Base speed `____` RPM | Max operating speed `____` RPM | Overspeed factor `____`
-- **Power & Thermal Targets:** Continuous `____` kW | Peak drive `____` kW (`____` s pulse) | Peak regen `____` kW | Cold ambient floor `____` °C | Operating altitude `____` m (Paschen PDIV)
+- **Power & Thermal Targets:** Continuous `____` kW | Peak drive `____` kW (`____` s pulse) | Peak regen `____` kW | Power measurement plane `shaft` (`shaft` | `dc_bus` | `ress`) | `efficiency_est` `0.96` | Cold ambient floor `____` °C | Operating altitude `____` m (Paschen PDIV)
 - **Weighted Mission Points:**
   | Point ID | Speed (RPM) | Torque (Nm) | Weight | Mode |
   | :--- | :---: | :---: | :---: | :---: |
   | `OP1` | | | | `drive` |
 - **Vehicle Loss Penalty:** Mass-loss equivalence `____` kg/kW (`mass_equivalence_kg_per_kw_loss`)
-- **Inverter Interface:** `V_dc_min` (sag) `____` V | `V_dc_nom` `____` V | `V_dc_max` `____` V | `I_max` `____` Arms | `I_cont` `____` Arms | `f_sw` `____` Hz | SVPWM `m_i_max` `____` | UCG Safe-State `____` | Min PDIV `____` V_pk
+- **Inverter Interface:** `V_dc_min` (sag) `____` V | `V_dc_nom` `____` V | `V_dc_regen` `____` V | `V_dc_max` `____` V | `I_max` `____` Arms | `I_cont` `____` Arms | `f_sw` `____` Hz | SVPWM `m_i_max` `____` | UCG Safe-State `____` | ASC Policy `sustained` (`sustained` | `time_limited`, `asc_duration_s` `____` s, `asc_current_limit_arms` `____` Arms) | Base-Speed Control Mode `mtpa` (`mtpa` | `early_fw_waiver`) | Min PDIV `____` V_pk
 
 ---
 

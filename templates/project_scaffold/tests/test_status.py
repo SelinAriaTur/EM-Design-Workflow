@@ -95,24 +95,24 @@ def _write_customized_frozen_config(
     cfg["regulatory_envelope"]["non_active_axial_allowance_m"] = 0.055
     cfg["regulatory_envelope"]["operating_altitude_m"] = 2000.0
     cfg["regulatory_envelope"]["banned_materials"] = ["beryllium", "cadmium"]
-    cfg["duty_cycle_and_objectives"]["continuous_active_power_w"] = 150000.0
-    cfg["duty_cycle_and_objectives"]["peak_regen_power_w"] = 280000.0
+    cfg["duty_cycle_and_objectives"]["continuous_active_power_w"] = 100000.0
+    cfg["duty_cycle_and_objectives"]["peak_regen_power_w"] = 180000.0
     cfg["duty_cycle_and_objectives"]["peak_pulse_duration_s"] = 15.0
     cfg["duty_cycle_and_objectives"]["mass_equivalence_kg_per_kw_loss"] = 0.8
     cfg["duty_cycle_and_objectives"]["housing_mass_overhead_ratio"] = 0.5
     cfg["duty_cycle_and_objectives"]["operating_points"] = [
-        {"point_id": "OP1_CITY", "speed_rpm": 5000.0, "torque_nm": 250.0, "weight": 0.5, "mode": "drive"},
-        {"point_id": "OP2_HWY", "speed_rpm": 12000.0, "torque_nm": 90.0, "weight": 0.35, "mode": "drive"},
-        {"point_id": "OP3_BRK", "speed_rpm": 10000.0, "torque_nm": -150.0, "weight": 0.15, "mode": "regen"},
+        {"point_id": "OP1_CITY", "speed_rpm": 5000.0, "torque_nm": 220.0, "weight": 0.5, "mode": "drive"},
+        {"point_id": "OP2_HWY", "speed_rpm": 12000.0, "torque_nm": 70.0, "weight": 0.35, "mode": "drive"},
+        {"point_id": "OP3_BRK", "speed_rpm": 10000.0, "torque_nm": -120.0, "weight": 0.15, "mode": "regen"},
     ]
     cfg["electrical_operating_limits"]["v_dc_bus_nominal_v"] = 700.0
-    cfg["electrical_operating_limits"]["v_dc_bus_min_v"] = 560.0
+    cfg["electrical_operating_limits"]["v_dc_bus_min_v"] = 600.0
     cfg["electrical_operating_limits"]["v_dc_bus_max_v"] = 850.0
-    cfg["electrical_operating_limits"]["i_phase_max_arms"] = 580.0
-    cfg["electrical_operating_limits"]["i_phase_cont_arms"] = 300.0
+    cfg["electrical_operating_limits"]["i_phase_max_arms"] = 650.0
+    cfg["electrical_operating_limits"]["i_phase_cont_arms"] = 360.0
     cfg["electrical_operating_limits"]["f_switching_pwm_hz"] = 20000.0
     cfg["electrical_operating_limits"]["pdiv_min_v_pk"] = 2200.0
-    cfg["electrical_operating_limits"]["peak_active_power_w"] = 300000.0
+    cfg["electrical_operating_limits"]["peak_active_power_w"] = 180000.0
     cfg["stator_steel"]["catalog_id"] = stator_cid
     cfg["permanent_magnet"]["catalog_id"] = None
     cfg["rotor_sleeve"] = None
@@ -198,6 +198,10 @@ def test_plausibility_warning_shows_warn_and_holds_gate3_commit(
         ),
         encoding="utf-8",
     )
+    stage_out = proj / "docs" / "stage_outputs"
+    stage_out.mkdir(parents=True, exist_ok=True)
+    (stage_out / "feasibility_screen_gate1.md").write_text("# Gate 1 Screen\n", encoding="utf-8")
+    (stage_out / "feasibility_screen_gate2.md").write_text("# Gate 2 Screen\n", encoding="utf-8")
     for pid in ("1.1", "1.2", "1.3", "2.1", "2.2", "2.3", "3.1", "3.2"):
         st.record_prompt_completion(proj, pid)
 
@@ -302,6 +306,9 @@ def test_walk_all_22_prompts_exactly_once_in_order(
         ),
         encoding="utf-8",
     )
+    stage_out = proj / "docs" / "stage_outputs"
+    stage_out.mkdir(parents=True, exist_ok=True)
+    (stage_out / "feasibility_screen_gate1.md").write_text("# Gate 1 Screen\n", encoding="utf-8")
     r_g1 = st.collect_status(proj)
     assert r_g1["suggested_gate"] == 1
     assert any("regulatory compliance matrix" in item.lower() for item in r_g1["open_human_items"])
@@ -337,6 +344,7 @@ def test_walk_all_22_prompts_exactly_once_in_order(
         ),
         encoding="utf-8",
     )
+    (stage_out / "feasibility_screen_gate2.md").write_text("# Gate 2 Screen\n", encoding="utf-8")
 
     # 3.1
     _step()
@@ -491,6 +499,10 @@ def _prepare_stage3_project(tmp_path: Path, name: str) -> Path:
         ),
         encoding="utf-8",
     )
+    stage_out = proj / "docs" / "stage_outputs"
+    stage_out.mkdir(parents=True, exist_ok=True)
+    (stage_out / "feasibility_screen_gate1.md").write_text("# Gate 1 Screen\n", encoding="utf-8")
+    (stage_out / "feasibility_screen_gate2.md").write_text("# Gate 2 Screen\n", encoding="utf-8")
     for pid in ("1.1", "1.2", "1.3", "2.1", "2.2", "2.3", "3.1", "3.2"):
         st.record_prompt_completion(proj, pid)
     return proj
@@ -537,3 +549,80 @@ def test_status_surfaces_feasibility_warning_without_holding_gate3(tmp_path: Pat
     assert any("feasibility.cooling_jcu:" in w for w in report["warnings"])
     assert report["gate_auto_passed"][3] is True
     assert "[WARN] design_requirements.json" in text
+
+
+def test_status_holds_gate3_on_mtpa_infeasible_without_waiver_and_tracks_reopened_gates(tmp_path: Path) -> None:
+    """Acceptance (Q1 + Q9): MTPA-infeasible holds Gate 3 without waiver; open conflict reopens gates."""
+    proj = _prepare_stage3_project(tmp_path, "mtpa_hold")
+    _write_customized_frozen_config(proj)
+    cfg_path = proj / "config" / "design_requirements.json"
+    cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+    # Make SPM MTPA-infeasible while remaining early-FW feasible (synthetic numbers)
+    cfg["machine_topology"]["rotor_type"] = "spm_halbach"
+    cfg["rotor_sleeve"] = json.loads((SCAFFOLD_ROOT / "config" / "design_requirements.example.json").read_text(encoding="utf-8"))["rotor_sleeve"]
+    cfg["rotor_sleeve"]["catalog_id"] = None
+    cfg["open_parameters_for_sweep"] = ["rotor_sleeve.radial_thickness_m"]
+    cfg["regulatory_envelope"]["base_speed_rpm"] = 6000.0
+    cfg["regulatory_envelope"]["max_operating_speed_rpm"] = 20000.0
+    cfg["electrical_operating_limits"]["v_dc_bus_min_v"] = 500.0
+    cfg["electrical_operating_limits"]["v_dc_bus_nominal_v"] = 700.0
+    cfg["electrical_operating_limits"]["v_dc_bus_max_v"] = 850.0
+    cfg["electrical_operating_limits"]["i_phase_max_arms"] = 520.0
+    cfg["electrical_operating_limits"]["i_phase_cont_arms"] = 300.0
+    cfg["electrical_operating_limits"]["peak_active_power_w"] = 225000.0
+    cfg["duty_cycle_and_objectives"]["continuous_active_power_w"] = 110000.0
+    cfg["duty_cycle_and_objectives"]["peak_regen_power_w"] = 200000.0
+    cfg["duty_cycle_and_objectives"]["operating_points"] = [
+        {"point_id": "OP1", "speed_rpm": 6000.0, "torque_nm": 350.0, "weight": 0.5, "mode": "drive"},
+        {"point_id": "OP2", "speed_rpm": 15000.0, "torque_nm": 70.0, "weight": 0.5, "mode": "drive"},
+    ]
+    cfg["demagnetization_fault_cases"][0].update({"i_d_pk_a": 0.0, "i_q_pk_a": 500.0})
+    cfg["demagnetization_fault_cases"][1].update({"i_d_pk_a": 0.0, "i_q_pk_a": -500.0})
+    cfg["demagnetization_fault_cases"][2].update({"i_d_pk_a": -500.0, "i_q_pk_a": 0.0})
+    cfg["demagnetization_fault_cases"][7].update({"i_d_pk_a": -300.0, "i_q_pk_a": 400.0})
+    cfg_path.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
+
+    rep_hold = st.collect_status(proj)
+    assert rep_hold["checks"]["config_loads"] is True, rep_hold["checks"]["config_error"]
+    assert rep_hold["gate_auto_passed"][3] is False
+    assert rep_hold["held_gate"] == 3
+    assert any("feasibility.dq_envelope:" in e for e in rep_hold["checks"]["config_feasibility_errors"])
+
+    # Setting early_fw_waiver WITHOUT Baseline documentation still holds Gate 3
+    cfg["electrical_operating_limits"]["base_speed_control_mode"] = "early_fw_waiver"
+    cfg_path.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
+    rep_no_doc = st.collect_status(proj)
+    assert rep_no_doc["checks"]["config_early_fw_waiver_missing_baseline"] is True
+    assert rep_no_doc["gate_auto_passed"][3] is False
+
+    # Recording early_fw_waiver in Baseline_Requirements_Master.md clears the waiver blocker
+    baseline_path = proj / "docs" / "Baseline_Requirements_Master.md"
+    baseline_path.write_text(
+        baseline_path.read_text(encoding="utf-8")
+        + "\n- Base-speed control waiver: `early_fw_waiver` approved by human engineer.\n",
+        encoding="utf-8",
+    )
+    rep_waived = st.collect_status(proj)
+    assert rep_waived["checks"]["config_early_fw_waiver_missing_baseline"] is False
+
+    # Open conflict report reopens Gates 2 and 3 in status.py (Q9)
+    conflict = proj / "docs" / "stage_outputs" / "feasibility_conflict_2026-12-23.md"
+    conflict.write_text(
+        "# Conflict\n\n**Status:** OPEN\n**Reopened Gates:** Gate 2, Gate 3\n",
+        encoding="utf-8",
+    )
+    rep_reopen = st.collect_status(proj)
+    assert rep_reopen["reopened_gates"] == [2, 3]
+    assert rep_reopen["gate_auto_passed"][2] is False
+    assert rep_reopen["gate_auto_passed"][3] is False
+    assert rep_reopen["held_gate"] == 2
+    assert "Reopened gates: Gate 2, Gate 3" in st.format_status(rep_reopen)
+
+    # Marking conflict report RESOLVED clears reopened_gates and open_feasibility_conflicts
+    conflict.write_text(
+        "# Conflict\n\n**Status:** RESOLVED\n**Reopened Gates:** Gate 2, Gate 3\n",
+        encoding="utf-8",
+    )
+    rep_resolved = st.collect_status(proj)
+    assert rep_resolved["reopened_gates"] == []
+    assert rep_resolved["open_feasibility_conflicts"] == []

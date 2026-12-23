@@ -204,6 +204,16 @@ def validate_config_file(
                 warnings_list.extend(feas.errors)
         else:
             errors.extend(feas.errors)
+            if feas.errors:
+                warnings_list.append(
+                    "feasibility: run `python3 scripts/feasibility_screen.py --mode gate3 --write-conflict` "
+                    "to generate a Gate-Reopen conflict report with quantified Q6 relaxations."
+                )
+            if cfg.electrical_operating_limits.base_speed_control_mode == "early_fw_waiver":
+                warnings_list.append(
+                    "feasibility: base_speed_control_mode='early_fw_waiver' is active — verify this waiver "
+                    "is explicitly recorded in docs/Baseline_Requirements_Master.md."
+                )
             if strict_feasibility:
                 errors.extend(feas.warnings)
             else:

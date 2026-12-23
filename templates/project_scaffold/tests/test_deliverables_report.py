@@ -401,7 +401,7 @@ def test_dec028_gate7_closure_and_handoff_checklist() -> None:
 
     # Torque deficit & copper current density overflow -> EM FAIL
     assert _status_for(
-        base.model_copy(update={"em_summary": base.em_summary.model_copy(update={"peak_torque_nm": 250.0})}),
+        base.model_copy(update={"em_summary": base.em_summary.model_copy(update={"peak_torque_nm": 150.0})}),
         "2D FEA Accuracy",
     ) == "FAIL"
     assert _status_for(

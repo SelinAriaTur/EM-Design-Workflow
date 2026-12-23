@@ -723,3 +723,70 @@ def test_dq_voltage_speed_reachability_regen_mode() -> None:
         evaluate_dq_voltage_speed_reachability(
             v_dc_bus_min_v=650.0, target_peak_torque_nm=260.0, mode="invalid", **common  # type: ignore[arg-type]
         )
+
+
+def test_q1_q2_q7_electrical_helpers() -> None:
+    from src.sizing.electrical_analysis import derive_inverter_continuous_current_arms
+
+    # Q2c: cold characteristic current scaled by br_cold_to_nom_ratio
+    ucg = evaluate_ucg_and_mtpv_envelope(
+        psi_f_wb=0.068,
+        l_d_total_h=2.0e-4,
+        pole_pairs=4,
+        n_overspeed_rpm=22000.0,
+        v_dc_bus_min_v=650.0,
+        v_dc_bus_max_v=1000.0,
+        i_phase_max_arms=500.0,
+        ucg_safe_state="active_short_circuit",
+        br_cold_to_nom_ratio=1.08,
+    )
+    assert math.isclose(ucg.i_characteristic_cold_pk_a, ucg.i_characteristic_pk_a * 1.08, rel_tol=1e-9)
+
+    # Q1: allow_early_fw_at_base_speed rescues a point unreachable under strict MTPA at base speed
+    common = dict(
+        psi_f_wb=0.085,
+        l_d_total_h=2.5e-4,
+        l_q_total_h=2.5e-4,
+        r_phase_ohm=0.015,
+        pole_pairs=4,
+        num_phases=3,
+        v_dc_bus_min_v=520.0,
+        inverter_modulation_index_max=0.95,
+        i_phase_max_arms=500.0,
+        i_phase_cont_arms=300.0,
+        base_speed_rpm=7000.0,
+        max_operating_speed_rpm=18000.0,
+        target_peak_torque_nm=220.0,
+        target_cont_power_w=90_000.0,
+    )
+    res_mtpa = evaluate_dq_voltage_speed_reachability(allow_early_fw_at_base_speed=False, **common)
+    res_fw = evaluate_dq_voltage_speed_reachability(allow_early_fw_at_base_speed=True, **common)
+    assert res_mtpa.base_speed_torque_reachable is False
+    assert res_fw.base_speed_v_req_pk_v < res_mtpa.base_speed_v_req_pk_v
+
+    # Q7: module-derived continuous current capability decreases with higher R_th,jf
+    i_low_rth = derive_inverter_continuous_current_arms(
+        v_dc_v=800.0,
+        f_switching_pwm_hz=20000.0,
+        num_phases=3,
+        r_ds_on_ref_ohm=0.0025,
+        e_sw_total_j_at_ref=0.02,
+        v_ref_v=600.0,
+        i_ref_a=400.0,
+        r_th_jf_per_switch_k_w=0.10,
+        t_coolant_inv_c=65.0,
+        t_j_max_c=150.0,
+    )
+    i_high_rth = derive_inverter_continuous_current_arms(
+        v_dc_v=800.0,
+        f_switching_pwm_hz=20000.0,
+        num_phases=3,
+        r_ds_on_ref_ohm=0.0025,
+        e_sw_total_j_at_ref=0.02,
+        v_ref_v=600.0,
+        i_ref_a=400.0,
+        r_th_jf_per_switch_k_w=0.25,
+        t_coolant_inv_c=65.0,
+        t_j_max_c=150.0,
+    )
+    assert 0.0 < i_high_rth < i_low_rth

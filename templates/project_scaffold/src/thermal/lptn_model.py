@@ -1118,7 +1118,7 @@ def solve_lptn_transient(
     losses: LptnLossInputs,
     initial_temperatures_c: dict[str, float],
     duration_s: float,
-    scenario: Literal["peak_pulse", "locked_rotor_stall", "heat_soak_back"] = "peak_pulse",
+    scenario: Literal["peak_pulse", "locked_rotor_stall", "heat_soak_back", "sustained_asc"] = "peak_pulse",
     stall_phase_loss_multiplier: float = 2.0,
     stall_coolant_flow_factor: float = 0.5,
     soak_coolant_flow_factor: float = 0.05,
@@ -1127,14 +1127,17 @@ def solve_lptn_transient(
     num_phases: Literal[3, 6] = 3,
     br_temp_coef_pct_per_k: float = 0.0,
     t_mag_ref_c: float | None = None,
+    asc_coolant_flow_factor: float = 1.0,
 ) -> LptnTransientResult:
-    """Integrate stiff 11-node LPTN ODE (Radau) for peak pulse, stall, or heat soak-back."""
+    """Integrate stiff 11-node LPTN ODE (Radau) for peak pulse, stall, soak-back, or sustained ASC."""
     if duration_s <= 0.0 or n_output_points < 2:
         raise ValueError("duration_s must be > 0 and n_output_points >= 2.")
-    if scenario not in ("peak_pulse", "locked_rotor_stall", "heat_soak_back"):
+    if scenario not in ("peak_pulse", "locked_rotor_stall", "heat_soak_back", "sustained_asc"):
         raise ValueError(f"Unsupported transient scenario: {scenario!r}")
     if num_phases not in (3, 6):
         raise ValueError("num_phases must be 3 or 6.")
+    if asc_coolant_flow_factor <= 0.0:
+        raise ValueError("asc_coolant_flow_factor must be > 0.")
     if len(params.capacitances_j_k) != len(NODE_NAMES):
         raise ValueError(f"capacitances_j_k must have length {len(NODE_NAMES)}.")
 
@@ -1145,6 +1148,12 @@ def solve_lptn_transient(
     cu_frac = 1.0
     if scenario == "peak_pulse":
         flow_fac = 1.0
+        stagnant = False
+        stall_mult = 1.0
+        em_active = True
+        speed = losses.speed_rpm
+    elif scenario == "sustained_asc":
+        flow_fac = asc_coolant_flow_factor
         stagnant = False
         stall_mult = 1.0
         em_active = True

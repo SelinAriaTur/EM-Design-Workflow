@@ -155,7 +155,24 @@
           }
         },
         "mass_equivalence_kg_per_kw_loss": { "type": "number", "minimum": 0 },
-        "housing_mass_overhead_ratio": { "type": "number", "minimum": 0 }
+        "housing_mass_overhead_ratio": { "type": "number", "minimum": 0 },
+        "power_measurement_plane": {
+          "type": "string",
+          "enum": ["shaft", "dc_bus", "ress"],
+          "description": "Measurement plane for peak_active_power_w, continuous_active_power_w, and peak_regen_power_w (default: shaft)."
+        },
+        "efficiency_est": {
+          "type": "number",
+          "exclusiveMinimum": 0.5,
+          "maximum": 1.0,
+          "description": "Estimated motor efficiency eta_est shared by Gate 3 feasibility checks and Stage 5.2 sizing targets (default: 0.96)."
+        },
+        "inverter_efficiency_est": {
+          "type": ["number", "null"],
+          "exclusiveMinimum": 0.7,
+          "maximum": 1.0,
+          "description": "Optional inverter + DC-link efficiency eta_inv (default 0.985 when power_measurement_plane == 'ress')."
+        }
       }
     },
     "electrical_operating_limits": {
@@ -180,6 +197,31 @@
         "v_dc_bus_nominal_v": { "type": "number", "exclusiveMinimum": 0 },
         "v_dc_bus_max_v": { "type": "number", "exclusiveMinimum": 0 },
         "v_dc_bus_min_v": { "type": "number", "exclusiveMinimum": 0 },
+        "v_dc_bus_regen_v": {
+          "type": ["number", "null"],
+          "exclusiveMinimum": 0,
+          "description": "DC-bus voltage at which peak regeneration applies (defaults to v_dc_bus_nominal_v when omitted/null; must lie in [v_dc_bus_min_v, v_dc_bus_max_v])."
+        },
+        "base_speed_control_mode": {
+          "type": "string",
+          "enum": ["mtpa", "early_fw_waiver"],
+          "description": "Base-speed peak-torque control definition (default: 'mtpa'; set 'early_fw_waiver' only with an explicit Baseline waiver)."
+        },
+        "asc_policy": {
+          "type": "string",
+          "enum": ["sustained", "time_limited"],
+          "description": "Gate 2 ASC safe-state policy when ucg_safe_state == 'active_short_circuit' (default: 'sustained' requiring cold I_ch <= i_phase_cont_arms; 'time_limited' requires asc_duration_s and Stage 5.2b sustained-ASC LPTN check)."
+        },
+        "asc_current_limit_arms": {
+          "type": ["number", "null"],
+          "exclusiveMinimum": 0,
+          "description": "Optional cold ASC characteristic current allowance in line A_rms (defaults to i_phase_cont_arms; must be <= i_phase_max_arms, and <= i_phase_cont_arms under asc_policy == 'sustained')."
+        },
+        "asc_duration_s": {
+          "type": ["number", "null"],
+          "exclusiveMinimum": 0,
+          "description": "Required when asc_policy == 'time_limited': deceleration duration in seconds from overspeed to the speed where cold E_ll_pk <= v_dc_bus_max_v (after which AOC is safe)."
+        },
         "i_phase_max_arms": { "type": "number", "exclusiveMinimum": 0 },
         "i_phase_cont_arms": { "type": "number", "exclusiveMinimum": 0 },
         "f_switching_pwm_hz": { "type": "number", "exclusiveMinimum": 0 },
@@ -216,7 +258,18 @@
             "r_ds_on_ohm": { "type": "number", "exclusiveMinimum": 0 },
             "e_sw_total_j_at_ref": { "type": "number", "minimum": 0 },
             "v_ref_v": { "type": "number", "exclusiveMinimum": 0 },
-            "i_ref_a": { "type": "number", "exclusiveMinimum": 0 }
+            "i_ref_a": { "type": "number", "exclusiveMinimum": 0 },
+            "r_th_jf_per_switch_k_w": {
+              "type": ["number", "null"],
+              "exclusiveMinimum": 0,
+              "description": "Optional total junction-to-coolant thermal resistance R_th,jf per switch in K/W for module continuous-current derivation."
+            },
+            "t_j_max_c": {
+              "type": ["number", "null"],
+              "exclusiveMinimum": 50.0,
+              "maximum": 250.0,
+              "description": "Optional maximum continuous switch junction temperature in degC for module continuous-current derivation."
+            }
           }
         }
       }

@@ -299,9 +299,10 @@ def test_config_adapters_bridge_inner_and_outer_rotor() -> None:
     assert lptn_jkt.h_coolant_ew_de_w_m2k == 0.0 and lptn_jkt.h_coolant_ew_nde_w_m2k == 0.0
     assert lptn_jkt.h_coolant_in_slot_w_m2k == 0.0
 
-    # 3. run_electrical_spec_precheck checks peak drive, regen, and sustained ASC steady current
+    # 3. run_electrical_spec_precheck checks peak drive, regen, and cold sustained ASC steady current
     assert "inverter_fit_peak" in pre and "inverter_fit_regen" in pre
-    assert pre["asc_steady_current_ok"] is False  # I_ch=401 A_rms > I_cont=350 A_rms
+    assert "targets" in pre and "i_ch_cold_arms" in pre
+    assert pre["asc_steady_current_ok"] is False  # cold I_ch > I_cont=350 A_rms
     pre_ok = run_electrical_spec_precheck(cfg, pole_pairs=4, psi_f_nom_wb=0.068, l_d_total_h=2.2e-4)
     assert pre_ok["asc_steady_current_ok"] is True and pre_ok["all_passed"] is True
 
@@ -546,34 +547,34 @@ def test_plausibility_warnings_flag_unit_slips_without_raising(tmp_path: Path) -
 
 def _make_6ph_spm_raw(
     *,
-    i_max: float = 400.0,
-    i_cont: float = 240.0,
-    p_pk: float = 350000.0,
-    p_cont: float = 180000.0,
-    p_regen: float = 350000.0,
-    m_active: float = 21.0,
+    i_max: float = 500.0,
+    i_cont: float = 300.0,
+    p_pk: float = 300000.0,
+    p_cont: float = 160000.0,
+    p_regen: float = 280000.0,
+    m_active: float = 24.0,
     hub_density: float = 4430.0,
     j_cu_a_m2: float = 27_000_000.0,
     cooling_method: str = "direct_in_slot_oil",
 ) -> dict:
     raw = copy.deepcopy(_load_raw_example())
     raw["machine_topology"]["rotor_type"] = "spm_halbach"
-    raw["regulatory_envelope"]["max_outer_diameter_m"] = 0.23
-    raw["regulatory_envelope"]["max_axial_length_m"] = 0.35
+    raw["regulatory_envelope"]["max_outer_diameter_m"] = 0.24
+    raw["regulatory_envelope"]["max_axial_length_m"] = 0.36
     raw["regulatory_envelope"]["max_active_mass_kg"] = m_active
-    raw["regulatory_envelope"]["base_speed_rpm"] = 7500.0
-    raw["regulatory_envelope"]["max_operating_speed_rpm"] = 22000.0
+    raw["regulatory_envelope"]["base_speed_rpm"] = 7000.0
+    raw["regulatory_envelope"]["max_operating_speed_rpm"] = 20000.0
     raw["regulatory_envelope"]["overspeed_factor"] = 1.15
     raw["duty_cycle_and_objectives"]["continuous_active_power_w"] = p_cont
     raw["duty_cycle_and_objectives"]["peak_regen_power_w"] = p_regen
     raw["duty_cycle_and_objectives"]["operating_points"] = [
-        {"point_id": "OP1", "speed_rpm": 7500.0, "torque_nm": 420.0, "weight": 0.35, "mode": "drive"},
-        {"point_id": "OP2", "speed_rpm": 16000.0, "torque_nm": 100.0, "weight": 0.45, "mode": "drive"},
-        {"point_id": "OP3", "speed_rpm": 14000.0, "torque_nm": -200.0, "weight": 0.20, "mode": "regen"},
+        {"point_id": "OP1", "speed_rpm": 7000.0, "torque_nm": 380.0, "weight": 0.35, "mode": "drive"},
+        {"point_id": "OP2", "speed_rpm": 15000.0, "torque_nm": 95.0, "weight": 0.45, "mode": "drive"},
+        {"point_id": "OP3", "speed_rpm": 13000.0, "torque_nm": -180.0, "weight": 0.20, "mode": "regen"},
     ]
     raw["electrical_operating_limits"]["num_phases"] = 6
     raw["electrical_operating_limits"]["winding_set_shift_deg"] = 30.0
-    raw["electrical_operating_limits"]["v_dc_bus_min_v"] = 620.0
+    raw["electrical_operating_limits"]["v_dc_bus_min_v"] = 600.0
     raw["electrical_operating_limits"]["v_dc_bus_nominal_v"] = 800.0
     raw["electrical_operating_limits"]["v_dc_bus_max_v"] = 1000.0
     raw["electrical_operating_limits"]["i_phase_max_arms"] = i_max
@@ -603,83 +604,81 @@ def _make_6ph_spm_raw(
 def test_gate3_feasibility_clean_6ph_spm_passes() -> None:
     from src.config_loader import check_gate3_spec_feasibility
 
-    # 450/300 A_rms @ 620 V passes with zero errors AND zero warnings (including sustained ASC I_ch <= I_cont)
-    cfg_clean = DesignRequirements.model_validate(_make_6ph_spm_raw(i_max=450.0, i_cont=300.0))
+    # Synthetic 6-phase SPM with generous current margin passes with zero errors
+    cfg_clean = DesignRequirements.model_validate(_make_6ph_spm_raw(i_max=500.0, i_cont=300.0))
     audit_clean = check_gate3_spec_feasibility(cfg_clean)
     assert audit_clean.passed is True
     assert audit_clean.dq_mtpa_feasible is True
     assert audit_clean.dq_fw_base_feasible is True
     assert audit_clean.asc_ich_compatible_with_mtpa is True
     assert audit_clean.errors == ()
-    assert audit_clean.warnings == ()
 
-    # 400/240 A_rms @ 620 V is MTPA-feasible with zero errors, flagging only ASC I_ch > I_cont
-    cfg_400 = DesignRequirements.model_validate(_make_6ph_spm_raw(i_max=400.0, i_cont=240.0))
-    audit_400 = check_gate3_spec_feasibility(cfg_400)
-    assert audit_400.passed is True
-    assert audit_400.dq_mtpa_feasible is True
-    assert audit_400.asc_ich_compatible_with_mtpa is False
-    assert audit_400.errors == ()
-    assert any("sustained ASC I_ch" in w for w in audit_400.warnings)
+    # Tightening I_cont below the exact cold ASC bound is now a HARD ERROR (Q2b)
+    cfg_asc_fail = DesignRequirements.model_validate(_make_6ph_spm_raw(i_max=500.0, i_cont=180.0))
+    audit_asc_fail = check_gate3_spec_feasibility(cfg_asc_fail)
+    assert audit_asc_fail.passed is False
+    assert audit_asc_fail.asc_ich_compatible_with_mtpa is False
+    assert any("feasibility.asc_policy:" in e for e in audit_asc_fail.errors)
 
 
-def test_gate3_feasibility_catches_pinch_point_warnings() -> None:
+def test_gate3_feasibility_catches_pinch_point_warnings_and_mtpa_error() -> None:
     from src.config_loader import check_gate3_spec_feasibility
 
     raw = _make_6ph_spm_raw(
-        i_max=340.0,
-        i_cont=195.0,
-        p_pk=366500.0,
-        p_cont=180000.0,
-        p_regen=350000.0,
-        m_active=18.0,
+        i_max=320.0,
+        i_cont=180.0,
+        p_pk=340000.0,
+        p_cont=160000.0,
+        p_regen=280000.0,
+        m_active=16.0,
         hub_density=8190.0,
-        j_cu_a_m2=22_000_000.0,
+        j_cu_a_m2=20_000_000.0,
         cooling_method="direct_in_slot_oil",
     )
+    raw["duty_cycle_and_objectives"]["operating_points"] = [
+        {"point_id": "OP1", "speed_rpm": 7000.0, "torque_nm": 400.0, "weight": 0.5, "mode": "drive"},
+        {"point_id": "OP2", "speed_rpm": 15000.0, "torque_nm": 95.0, "weight": 0.5, "mode": "drive"},
+    ]
     cfg = DesignRequirements.model_validate(raw)
     audit = check_gate3_spec_feasibility(cfg)
-    assert audit.passed is True
+    assert audit.passed is False  # Q1: 0 MTPA-feasible pairs is now a HARD ERROR without waiver
     assert audit.dq_mtpa_feasible is False
-    assert audit.dq_fw_base_feasible is True
-    assert audit.min_v_ratio_mtpa is not None and audit.min_v_ratio_mtpa > 1.0
     assert audit.specific_torque_nm_per_kg > 22.0
-    joined = "\n".join(audit.warnings)
-    assert "feasibility.dq_envelope:" in joined
-    assert "0 feasible (psi_f, L_d) pairs exist under base-speed MTPA" in joined
-    assert "feasibility.active_mass:" in joined
-    assert "feasibility.hub_density:" in joined
-    assert "feasibility.cooling_jcu:" in joined
+    assert any("feasibility.dq_envelope:" in e for e in audit.errors)
+    joined_w = "\n".join(audit.warnings)
+    assert "feasibility.active_mass:" in joined_w
+    assert "feasibility.hub_density:" in joined_w
+    assert "feasibility.cooling_jcu:" in joined_w
+    assert "conservative" not in joined_w.lower()  # Q7: neutral wording
 
 
 def test_gate3_feasibility_hard_errors() -> None:
     from src.config_loader import check_gate3_spec_feasibility
 
-    simple_op = [{"point_id": "OP1", "speed_rpm": 7500.0, "torque_nm": 200.0, "weight": 1.0, "mode": "drive"}]
+    simple_op = [{"point_id": "OP1", "speed_rpm": 7000.0, "torque_nm": 200.0, "weight": 1.0, "mode": "drive"}]
 
     # 1. P_pk > S_max at v_dc_bus_min_v
-    raw_pk = _make_6ph_spm_raw(i_max=200.0, i_cont=150.0, p_pk=350000.0, p_cont=150000.0, p_regen=250000.0)
+    raw_pk = _make_6ph_spm_raw(i_max=200.0, i_cont=150.0, p_pk=320000.0, p_cont=140000.0, p_regen=220000.0)
     raw_pk["duty_cycle_and_objectives"]["operating_points"] = simple_op
     audit_pk = check_gate3_spec_feasibility(DesignRequirements.model_validate(raw_pk))
     assert audit_pk.passed is False
-    assert any("peak_active_power_w" in e and "S_max" in e for e in audit_pk.errors)
+    assert any("peak drive AC power" in e and "S_max" in e for e in audit_pk.errors)
 
     # 2. P_cont > S_cont at v_dc_bus_min_v
-    raw_ct = _make_6ph_spm_raw(i_max=400.0, i_cont=100.0, p_pk=350000.0, p_cont=180000.0, p_regen=250000.0)
+    raw_ct = _make_6ph_spm_raw(i_max=450.0, i_cont=90.0, p_pk=320000.0, p_cont=160000.0, p_regen=220000.0)
     raw_ct["duty_cycle_and_objectives"]["operating_points"] = simple_op
     audit_ct = check_gate3_spec_feasibility(DesignRequirements.model_validate(raw_ct))
     assert audit_ct.passed is False
-    assert any("continuous_active_power_w" in e and "S_cont" in e for e in audit_ct.errors)
+    assert any("continuous drive AC power" in e and "S_cont" in e for e in audit_ct.errors)
 
     # 3. Zero (psi_f, L_d) pairs even with early FW at base speed
-    raw_dq = _make_6ph_spm_raw(i_max=400.0, i_cont=160.0, p_pk=520000.0, p_cont=180000.0, p_regen=250000.0)
-    raw_dq["regulatory_envelope"]["base_speed_rpm"] = 4400.0
-    raw_dq["regulatory_envelope"]["max_operating_speed_rpm"] = 22000.0
+    raw_dq = _make_6ph_spm_raw(i_max=390.0, i_cont=150.0, p_pk=490000.0, p_cont=160000.0, p_regen=220000.0)
+    raw_dq["regulatory_envelope"]["base_speed_rpm"] = 4200.0
+    raw_dq["regulatory_envelope"]["max_operating_speed_rpm"] = 20000.0
     raw_dq["duty_cycle_and_objectives"]["operating_points"] = simple_op
     audit_dq = check_gate3_spec_feasibility(DesignRequirements.model_validate(raw_dq))
     assert audit_dq.passed is False
     assert audit_dq.dq_mtpa_feasible is False
-    assert audit_dq.dq_fw_base_feasible is False
     assert any("feasibility.dq_envelope:" in e for e in audit_dq.errors)
 
     # 4. p_max_pwm < 2
@@ -713,9 +712,9 @@ def test_gate3_feasibility_delta_cpsr1_and_cooling_jcu_upper_bounds() -> None:
     raw_star["electrical_operating_limits"]["winding_set_shift_deg"] = 0.0
     raw_star["electrical_operating_limits"]["i_phase_max_arms"] = 800.0
     raw_star["electrical_operating_limits"]["i_phase_cont_arms"] = 480.0
-    raw_star["regulatory_envelope"]["max_operating_speed_rpm"] = 7500.0  # CPSR == 1.0
+    raw_star["regulatory_envelope"]["max_operating_speed_rpm"] = 7000.0  # CPSR == 1.0
     raw_star["duty_cycle_and_objectives"]["operating_points"] = [
-        {"point_id": "OP1", "speed_rpm": 7500.0, "torque_nm": 400.0, "weight": 1.0, "mode": "drive"}
+        {"point_id": "OP1", "speed_rpm": 7000.0, "torque_nm": 350.0, "weight": 1.0, "mode": "drive"}
     ]
     raw_star["demagnetization_fault_cases"] = raw_star["demagnetization_fault_cases"][:6]
     raw_delta = copy.deepcopy(raw_star)

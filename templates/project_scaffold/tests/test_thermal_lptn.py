@@ -506,3 +506,22 @@ def test_dowtherm_fluid_props_csv_cold_soak_and_htc() -> None:
     assert cold_audit.passed is False
     h_ch = convective_htc_channel_w_m2k(5000.0, fp_hot.prandtl_number, fp_hot.thermal_conductivity_w_mk, 0.006, 1.2)
     assert h_ch > 500.0
+
+
+def test_sustained_asc_lptn_transient_scenario() -> None:
+    """Q2d: scenario='sustained_asc' integrates symmetric winding heating over ASC deceleration duration."""
+    p = _baseline_params()
+    base_losses = LptnLossInputs(
+        p_cu_slot_bottom_ref_w=400.0,
+        p_cu_slot_top_ref_w=450.0,
+        p_cu_ew_de_ref_w=200.0,
+        p_cu_ew_nde_ref_w=200.0,
+        p_fe_yoke_w=300.0,
+        p_fe_teeth_w=400.0,
+        speed_rpm=12000.0,
+    )
+    init = {name: 80.0 for name in NODE_NAMES}
+    res = solve_lptn_transient(p, base_losses, init, duration_s=15.0, scenario="sustained_asc")
+    assert res.scenario == "sustained_asc"
+    assert res.t_winding_peak_c > 80.0
+    assert len(res.times_s) == 50

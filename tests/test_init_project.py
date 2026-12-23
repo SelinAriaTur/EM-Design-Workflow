@@ -2799,6 +2799,9 @@ def test_every_prompt_has_completion_step_and_walks_22_in_order(tmp_path: Path) 
                     ),
                     encoding="utf-8",
                 )
+                s_out = target / "docs" / "stage_outputs" / "feasibility_screen_gate1.md"
+                s_out.parent.mkdir(parents=True, exist_ok=True)
+                s_out.write_text("# Gate 1 Screen\n", encoding="utf-8")
             elif pid == "2.3":
                 bp = target / "docs" / "Baseline_Requirements_Master.md"
                 bp.write_text(
@@ -2807,6 +2810,9 @@ def test_every_prompt_has_completion_step_and_walks_22_in_order(tmp_path: Path) 
                     ),
                     encoding="utf-8",
                 )
+                s_out = target / "docs" / "stage_outputs" / "feasibility_screen_gate2.md"
+                s_out.parent.mkdir(parents=True, exist_ok=True)
+                s_out.write_text("# Gate 2 Screen\n", encoding="utf-8")
             elif pid == "3.2":
                 cfg = json.loads(
                     (target / "config" / "design_requirements.example.json").read_text(encoding="utf-8")
@@ -2827,24 +2833,24 @@ def test_every_prompt_has_completion_step_and_walks_22_in_order(tmp_path: Path) 
                 cfg["regulatory_envelope"]["non_active_axial_allowance_m"] = 0.055
                 cfg["regulatory_envelope"]["operating_altitude_m"] = 2000.0
                 cfg["regulatory_envelope"]["banned_materials"] = ["beryllium", "cadmium"]
-                cfg["duty_cycle_and_objectives"]["continuous_active_power_w"] = 150000.0
-                cfg["duty_cycle_and_objectives"]["peak_regen_power_w"] = 280000.0
+                cfg["duty_cycle_and_objectives"]["continuous_active_power_w"] = 100000.0
+                cfg["duty_cycle_and_objectives"]["peak_regen_power_w"] = 180000.0
                 cfg["duty_cycle_and_objectives"]["peak_pulse_duration_s"] = 15.0
                 cfg["duty_cycle_and_objectives"]["mass_equivalence_kg_per_kw_loss"] = 0.8
                 cfg["duty_cycle_and_objectives"]["housing_mass_overhead_ratio"] = 0.5
                 cfg["duty_cycle_and_objectives"]["operating_points"] = [
-                    {"point_id": "OP1", "speed_rpm": 5000.0, "torque_nm": 250.0, "weight": 0.5, "mode": "drive"},
-                    {"point_id": "OP2", "speed_rpm": 12000.0, "torque_nm": 90.0, "weight": 0.35, "mode": "drive"},
-                    {"point_id": "OP3", "speed_rpm": 10000.0, "torque_nm": -150.0, "weight": 0.15, "mode": "regen"},
+                    {"point_id": "OP1", "speed_rpm": 5000.0, "torque_nm": 220.0, "weight": 0.5, "mode": "drive"},
+                    {"point_id": "OP2", "speed_rpm": 12000.0, "torque_nm": 70.0, "weight": 0.35, "mode": "drive"},
+                    {"point_id": "OP3", "speed_rpm": 10000.0, "torque_nm": -120.0, "weight": 0.15, "mode": "regen"},
                 ]
                 cfg["electrical_operating_limits"]["v_dc_bus_nominal_v"] = 700.0
-                cfg["electrical_operating_limits"]["v_dc_bus_min_v"] = 560.0
+                cfg["electrical_operating_limits"]["v_dc_bus_min_v"] = 600.0
                 cfg["electrical_operating_limits"]["v_dc_bus_max_v"] = 850.0
-                cfg["electrical_operating_limits"]["i_phase_max_arms"] = 580.0
-                cfg["electrical_operating_limits"]["i_phase_cont_arms"] = 300.0
+                cfg["electrical_operating_limits"]["i_phase_max_arms"] = 650.0
+                cfg["electrical_operating_limits"]["i_phase_cont_arms"] = 360.0
                 cfg["electrical_operating_limits"]["f_switching_pwm_hz"] = 20000.0
                 cfg["electrical_operating_limits"]["pdiv_min_v_pk"] = 2200.0
-                cfg["electrical_operating_limits"]["peak_active_power_w"] = 300000.0
+                cfg["electrical_operating_limits"]["peak_active_power_w"] = 180000.0
                 cfg["permanent_magnet"]["catalog_id"] = None
                 cfg["rotor_sleeve"] = None
                 cfg["open_parameters_for_sweep"] = []

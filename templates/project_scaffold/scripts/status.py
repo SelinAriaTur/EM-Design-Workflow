@@ -38,6 +38,44 @@ from src.materials.helpers import verify_library_lock  # noqa: E402
 from src.reference_utils import validate_references_links  # noqa: E402
 
 _DOC_STATUS_RE = re.compile(r"\*\*Document Status:\*\*\s*`?([^`\n]+)`?", re.IGNORECASE)
+_CONFLICT_STATUS_RE = re.compile(r"\*\*Status:\*\*\s*`?([^`\n]+)`?", re.IGNORECASE)
+_REOPENED_GATES_RE = re.compile(r"\*\*Reopened Gates:\*\*\s*([^\n]+)", re.IGNORECASE)
+_BASELINE_WAIVER_RE = re.compile(
+    r"(early_fw_waiver|base[-\s]?speed\s+waiver|early\s+field[-\s]?weakening\s+waiver)",
+    re.IGNORECASE,
+)
+
+
+def _baseline_has_early_fw_waiver(baseline_path: Path) -> bool:
+    if not baseline_path.is_file():
+        return False
+    return _BASELINE_WAIVER_RE.search(baseline_path.read_text(encoding="utf-8")) is not None
+
+
+def _scan_open_feasibility_conflicts(project_root: Path) -> tuple[list[str], list[int]]:
+    """Return `(open_conflict_rel_paths, reopened_gate_numbers)` from docs/stage_outputs/."""
+    stage_dir = project_root / "docs" / "stage_outputs"
+    if not stage_dir.is_dir():
+        return [], []
+    open_paths: list[str] = []
+    reopened: set[int] = set()
+    for path in sorted(stage_dir.glob("feasibility_conflict_*.md")):
+        if not path.is_file():
+            continue
+        text = path.read_text(encoding="utf-8")
+        m_status = _CONFLICT_STATUS_RE.search(text)
+        status_val = m_status.group(1).strip().upper() if m_status else "OPEN"
+        if "RESOLVED" in status_val:
+            continue
+        open_paths.append(path.relative_to(project_root).as_posix())
+        m_gates = _REOPENED_GATES_RE.search(text)
+        if m_gates:
+            nums = [int(n) for n in re.findall(r"[1-7]", m_gates.group(1))]
+            if nums:
+                reopened.update(nums)
+                continue
+        reopened.update((2, 3))
+    return open_paths, sorted(reopened)
 
 PROMPT_ORDER: tuple[tuple[str, int], ...] = (
     ("1.1", 1),
@@ -369,6 +407,7 @@ def collect_status(project_root: Path = PROJECT_ROOT, *, run_smoke: bool = False
     cfg_plausibility: list[str] = []
     cfg_feasibility_errors: list[str] = []
     cfg_feasibility_warnings: list[str] = []
+    cfg_early_fw_waiver_missing_baseline = False
     cfg_example_sim_msg: str | None = None
     cfg_example_sim_blocker = False
     cfg_catalog_ids: list[str] = []
@@ -403,6 +442,15 @@ def collect_status(project_root: Path = PROJECT_ROOT, *, run_smoke: bool = False
                     blockers.append(f"config feasibility: {err}")
                 for w in cfg_feasibility_warnings:
                     warnings.append(f"config feasibility: {w}")
+            if (
+                cfg.electrical_operating_limits.base_speed_control_mode == "early_fw_waiver"
+                and not _baseline_has_early_fw_waiver(baseline_path)
+            ):
+                cfg_early_fw_waiver_missing_baseline = True
+                blockers.append(
+                    "config/design_requirements.json sets base_speed_control_mode='early_fw_waiver' "
+                    "without an explicit waiver recorded in docs/Baseline_Requirements_Master.md."
+                )
             for cid in (
                 cfg.stator_steel.catalog_id,
                 cfg.rotor_core_and_shaft.catalog_id,
@@ -463,7 +511,18 @@ def collect_status(project_root: Path = PROJECT_ROOT, *, run_smoke: bool = False
         if deliverables_dir.is_dir()
         else []
     )
+    screen_gate1_present = (root / "docs" / "stage_outputs" / "feasibility_screen_gate1.md").is_file()
+    screen_gate2_present = (root / "docs" / "stage_outputs" / "feasibility_screen_gate2.md").is_file()
+    open_conflicts, reopened_gates = _scan_open_feasibility_conflicts(root)
+    if open_conflicts:
+        blockers.append(
+            f"{len(open_conflicts)} open feasibility conflict report(s): {', '.join(open_conflicts)} "
+            f"(reopened: {', '.join(f'Gate {g}' for g in reopened_gates)})"
+        )
+
     outputs = {
+        "feasibility_screen_gate1": screen_gate1_present,
+        "feasibility_screen_gate2": screen_gate2_present,
         "analytical_screening_results": analytical_path.is_file(),
         "flux_map_lut": flux_map_path.is_file(),
         "fea_demag_audit_summary": demag_summary_path.is_file(),
@@ -556,6 +615,19 @@ def collect_status(project_root: Path = PROJECT_ROOT, *, run_smoke: bool = False
 
     # J2: Explicit hold reasons for each gate
     gate_hold_reasons: dict[int, list[str]] = {1: [], 2: [], 3: [], 4: [], 5: [], 6: [], 7: []}
+    for rg in reopened_gates:
+        if rg in gate_hold_reasons:
+            gate_hold_reasons[rg].append(
+                f"reopened by open feasibility conflict ({', '.join(open_conflicts)})"
+            )
+    if not screen_gate1_present:
+        gate_hold_reasons[1].append(
+            "docs/stage_outputs/feasibility_screen_gate1.md missing — run `python3 scripts/feasibility_screen.py --mode gate1 --write-default`"
+        )
+    if not screen_gate2_present:
+        gate_hold_reasons[2].append(
+            "docs/stage_outputs/feasibility_screen_gate2.md missing — run `python3 scripts/feasibility_screen.py --mode gate2 --write-default`"
+        )
     if inbox_pdfs:
         msg = f"{len(inbox_pdfs)} pending PDF(s) in docs/references/inbox/"
         gate_hold_reasons[1].append(msg)
@@ -587,6 +659,10 @@ def collect_status(project_root: Path = PROJECT_ROOT, *, run_smoke: bool = False
     if cfg_feasibility_errors:
         gate_hold_reasons[3].append(
             f"{len(cfg_feasibility_errors)} Gate 3 physics feasibility error(s) in config/design_requirements.json"
+        )
+    if cfg_early_fw_waiver_missing_baseline:
+        gate_hold_reasons[3].append(
+            "early_fw_waiver set in config without matching Baseline waiver in docs/Baseline_Requirements_Master.md"
         )
     if not smoke["fea_tools_available"]:
         gate_hold_reasons[4].append("FEA tools (gmsh/meshio/getdp) missing")
@@ -662,6 +738,8 @@ def collect_status(project_root: Path = PROJECT_ROOT, *, run_smoke: bool = False
         "next_prompt_path": _PROMPT_PATHS[next_pid] if next_pid is not None else None,
         "held_gate": held_gate,
         "held_gate_reasons": held_gate_reasons,
+        "open_feasibility_conflicts": open_conflicts,
+        "reopened_gates": reopened_gates,
         "unrecorded_earlier_prompts": unrecorded_earlier_prompts,
         "completed_prompts": [pid for pid, _ in PROMPT_ORDER if prompt_done[pid]],
         "progress_entries": progress,
@@ -682,6 +760,9 @@ def collect_status(project_root: Path = PROJECT_ROOT, *, run_smoke: bool = False
             "config_plausibility_warnings": cfg_plausibility,
             "config_feasibility_errors": cfg_feasibility_errors,
             "config_feasibility_warnings": cfg_feasibility_warnings,
+            "config_early_fw_waiver_missing_baseline": cfg_early_fw_waiver_missing_baseline,
+            "open_feasibility_conflicts": open_conflicts,
+            "reopened_gates": reopened_gates,
             "config_example_similarity_warning": cfg_example_sim_msg,
             "config_example_similarity_blocker": cfg_example_sim_blocker,
             "library_lock_ok": not lock_errors,
@@ -774,11 +855,18 @@ def format_status(report: dict[str, Any]) -> str:
             + ("" if chk["library_lock_ok"] else " (ERROR)")
         ),
         f"  {_tag(smoke_ok)} FEA toolchain / smoke test  : {smoke_label}",
+        f"  {_tag(out['feasibility_screen_gate1'])} feasibility_screen_gate1.md : {'present' if out['feasibility_screen_gate1'] else 'missing'}",
+        f"  {_tag(out['feasibility_screen_gate2'])} feasibility_screen_gate2.md : {'present' if out['feasibility_screen_gate2'] else 'missing'}",
         f"  {_tag(out['analytical_screening_results'])} docs/analytical_screening_results.md : {'present' if out['analytical_screening_results'] else 'missing'}",
         f"  {_tag(out['flux_map_lut'])} docs/flux_map_lut.csv                : {'present' if out['flux_map_lut'] else 'missing'}",
         f"  {_tag(out['fea_demag_audit_summary'])} docs/fea_demag_audit_summary.md      : {'present' if out['fea_demag_audit_summary'] else 'missing'}",
         f"  {_tag(out['deliverables_present'])} docs/deliverables/                   : {out['deliverables_count']} file(s)",
     ]
+
+    if report.get("reopened_gates"):
+        lines.append("")
+        rg_str = ", ".join(f"Gate {g}" for g in report["reopened_gates"])
+        lines.append(f"Reopened gates: {rg_str} (resolve {', '.join(report.get('open_feasibility_conflicts') or [])})")
 
     if report.get("unrecorded_earlier_prompts"):
         lines.append("")

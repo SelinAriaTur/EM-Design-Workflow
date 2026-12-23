@@ -1113,31 +1113,87 @@ def build_shaft_rotordynamics_kwargs(
     return kwargs, assumptions
 
 
+def build_dq_reachability_kwargs(
+    cfg: DesignRequirements,
+    psi_f_wb: float,
+    l_d_total_h: float,
+    l_q_total_h: float,
+    r_phase_ohm: float,
+    pole_pairs: int,
+    *,
+    mode: Literal["drive", "regen"] = "drive",
+    efficiency_est: float | None = None,
+    v_dc_regen_v: float | None = None,
+    dead_time_drop_ll_pk_v: float = 0.0,
+    r_ds_on_ohm: float = 0.0,
+) -> dict[str, object]:
+    """Build kwargs for evaluate_dq_voltage_speed_reachability() from shared Q3 operating targets."""
+    from src.sizing.feasibility import compute_electrical_operating_targets
+
+    if mode not in ("drive", "regen"):
+        raise ValueError(f"mode must be 'drive' or 'regen', got {mode!r}.")
+    targets = compute_electrical_operating_targets(
+        cfg,
+        efficiency_est=efficiency_est,
+        v_dc_regen_v=v_dc_regen_v,
+    )
+    elec = cfg.electrical_operating_limits
+    env = cfg.regulatory_envelope
+    wind = cfg.winding_and_cooling
+    return {
+        "psi_f_wb": psi_f_wb,
+        "l_d_total_h": l_d_total_h,
+        "l_q_total_h": l_q_total_h,
+        "r_phase_ohm": r_phase_ohm,
+        "pole_pairs": pole_pairs,
+        "num_phases": elec.num_phases,
+        "v_dc_bus_min_v": targets.v_dc_drive_v if mode == "drive" else targets.v_dc_regen_v,
+        "inverter_modulation_index_max": elec.inverter_modulation_index_max,
+        "i_phase_max_arms": elec.i_phase_max_arms,
+        "i_phase_cont_arms": elec.i_phase_cont_arms,
+        "base_speed_rpm": env.base_speed_rpm,
+        "max_operating_speed_rpm": env.max_operating_speed_rpm,
+        "target_peak_torque_nm": (
+            targets.t_mech_peak_drive_nm if mode == "drive" else targets.t_mech_peak_regen_nm
+        ),
+        "target_cont_power_w": targets.p_mech_cont_drive_w,
+        "winding_connection": wind.winding_connection,
+        "dead_time_drop_ll_pk_v": dead_time_drop_ll_pk_v,
+        "r_ds_on_ohm": r_ds_on_ohm,
+        "mode": mode,
+        "allow_early_fw_at_base_speed": targets.base_speed_control_mode == "early_fw_waiver",
+    }
+
+
 def run_electrical_spec_precheck(
     cfg: DesignRequirements,
     pole_pairs: int,
     psi_f_nom_wb: float,
     l_d_total_h: float,
-    efficiency_est: float = 0.96,
+    efficiency_est: float | None = None,
     power_factor_rated: float = 0.90,
     t_mag_nom_c: float = 20.0,
     r_th_jc_per_switch_k_w: float = 0.25,
     v_dc_regen_v: float | None = None,
 ) -> dict[str, object]:
-    """Run coupled PDIV, cont/peak/regen inverter fit, SOA, and cold UCG/MTPV precheck.
+    """Run coupled PDIV, cont/peak/regen inverter fit, SOA, and cold UCG/ASC/MTPV precheck.
 
-    ``v_dc_regen_v`` sets the DC-bus voltage evaluated for peak regeneration (defaults
-    to ``cfg.electrical_operating_limits.v_dc_bus_nominal_v`` rather than the low-SOC
-    discharge sag floor ``v_dc_bus_min_v``).
+    Uses shared ``compute_electrical_operating_targets()`` for power measurement plane,
+    efficiency scaling, and drive/regen DC-bus voltages, and evaluates ASC steady current
+    using the coldest energized magnet flux at ``regulatory_envelope.t_ambient_min_c``.
     """
+    from src.sizing.feasibility import compute_electrical_operating_targets
+
     elec = cfg.electrical_operating_limits
     env = cfg.regulatory_envelope
     wind = cfg.winding_and_cooling
     mag = cfg.permanent_magnet
     duty = cfg.duty_cycle_and_objectives
-    v_dc_regen_eff = elec.v_dc_bus_nominal_v if v_dc_regen_v is None else v_dc_regen_v
-    if v_dc_regen_eff <= 0.0:
-        raise ValueError("v_dc_regen_v must be positive.")
+    targets = compute_electrical_operating_targets(
+        cfg,
+        efficiency_est=efficiency_est,
+        v_dc_regen_v=v_dc_regen_v,
+    )
 
     is_oil = any(tok in wind.cooling_method.lower() for tok in ("in_slot_oil", "flooded", "immersion"))
     pdiv = evaluate_insulation_pdiv(
@@ -1154,9 +1210,9 @@ def run_electrical_spec_precheck(
     n_overspeed = env.max_operating_speed_rpm * env.overspeed_factor
     f_e_max = pole_pairs * env.max_operating_speed_rpm / 60.0
     inv = evaluate_inverter_electrical_fit(
-        p_mech_w=duty.continuous_active_power_w,
-        efficiency_est=efficiency_est,
-        v_dc_bus_min_v=elec.v_dc_bus_min_v,
+        p_mech_w=targets.p_mech_cont_drive_w,
+        efficiency_est=targets.efficiency_est,
+        v_dc_bus_min_v=targets.v_dc_drive_v,
         inverter_modulation_index_max=elec.inverter_modulation_index_max,
         i_phase_limit_arms=elec.i_phase_cont_arms,
         num_phases=elec.num_phases,
@@ -1169,9 +1225,9 @@ def run_electrical_spec_precheck(
         mode="drive",
     )
     inv_peak = evaluate_inverter_electrical_fit(
-        p_mech_w=elec.peak_active_power_w,
-        efficiency_est=efficiency_est,
-        v_dc_bus_min_v=elec.v_dc_bus_min_v,
+        p_mech_w=targets.p_mech_peak_drive_w,
+        efficiency_est=targets.efficiency_est,
+        v_dc_bus_min_v=targets.v_dc_drive_v,
         inverter_modulation_index_max=elec.inverter_modulation_index_max,
         i_phase_limit_arms=elec.i_phase_max_arms,
         num_phases=elec.num_phases,
@@ -1185,9 +1241,9 @@ def run_electrical_spec_precheck(
     )
     inv_regen = (
         evaluate_inverter_electrical_fit(
-            p_mech_w=duty.peak_regen_power_w,
-            efficiency_est=efficiency_est,
-            v_dc_bus_min_v=v_dc_regen_eff,
+            p_mech_w=targets.p_mech_peak_regen_w,
+            efficiency_est=targets.efficiency_est,
+            v_dc_bus_min_v=targets.v_dc_regen_v,
             inverter_modulation_index_max=elec.inverter_modulation_index_max,
             i_phase_limit_arms=elec.i_phase_max_arms,
             num_phases=elec.num_phases,
@@ -1219,13 +1275,19 @@ def run_electrical_spec_precheck(
         winding_connection=wind.winding_connection,
     )
 
-    i_ch_arms = ucg.i_characteristic_pk_a / math.sqrt(2.0)
+    i_ch_cold_arms = ucg.i_characteristic_cold_pk_a / math.sqrt(2.0)
+    asc_limit_arms = targets.asc_current_limit_arms
     asc_steady_current_ok = (
-        True if elec.ucg_safe_state != "active_short_circuit" else (i_ch_arms <= elec.i_phase_cont_arms)
+        True if elec.ucg_safe_state != "active_short_circuit" else (i_ch_cold_arms <= asc_limit_arms)
+    )
+    requires_asc_lptn_case = (
+        elec.ucg_safe_state == "active_short_circuit" and asc_limit_arms > elec.i_phase_cont_arms
     )
     inv_soa = None
     if elec.inverter_loss_model is not None:
         ilm = elec.inverter_loss_model
+        r_th_eff = ilm.r_th_jf_per_switch_k_w if ilm.r_th_jf_per_switch_k_w is not None else r_th_jc_per_switch_k_w
+        t_j_eff = ilm.t_j_max_c if ilm.t_j_max_c is not None else 175.0
         inv_soa = evaluate_inverter_loss_and_soa(
             i_phase_rms_a=inv.i_line_req_arms,
             v_dc_v=elec.v_dc_bus_nominal_v,
@@ -1237,10 +1299,11 @@ def run_electrical_spec_precheck(
             i_ref_a=ilm.i_ref_a,
             v_dc_bus_min_v=elec.v_dc_bus_min_v,
             m_i_max=elec.inverter_modulation_index_max,
-            i_ch_arms=i_ch_arms if elec.ucg_safe_state == "active_short_circuit" else None,
-            i_phase_cont_arms=elec.i_phase_cont_arms,
-            r_th_jc_per_switch_k_w=r_th_jc_per_switch_k_w,
+            i_ch_arms=i_ch_cold_arms if elec.ucg_safe_state == "active_short_circuit" else None,
+            i_phase_cont_arms=asc_limit_arms,
+            r_th_jc_per_switch_k_w=r_th_eff,
             t_coolant_inv_c=wind.coolant_inlet_temp_c,
+            t_j_max_c=t_j_eff,
         )
 
     all_passed = (
@@ -1253,12 +1316,16 @@ def run_electrical_spec_precheck(
         and (inv_soa is None or inv_soa.passed)
     )
     return {
+        "targets": targets,
         "pdiv": pdiv,
         "inverter_fit": inv,
         "inverter_fit_peak": inv_peak,
         "inverter_fit_regen": inv_regen,
         "inverter_soa": inv_soa,
         "ucg_mtpv": ucg,
+        "i_ch_cold_arms": i_ch_cold_arms,
+        "asc_current_limit_arms": asc_limit_arms,
+        "requires_asc_lptn_case": requires_asc_lptn_case,
         "asc_steady_current_ok": asc_steady_current_ok,
         "all_passed": all_passed,
     }
