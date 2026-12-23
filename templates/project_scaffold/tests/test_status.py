@@ -238,10 +238,19 @@ def test_unrecorded_earlier_prompt_and_pending_upstream_updates(tmp_path: Path) 
     assert rep1["stage"] == 1 and rep1["next_prompt_id"] == "1.1"
     assert "Prompt 1.1 not recorded – if you ran it: python3 scripts/status.py --complete 1.1" in txt1
     assert "1 upstream prompt update pending review" in txt1
+    assert (
+        "take upstream: copy docs/workflow/_upstream/prompts/1.2_compliance_matrix.md "
+        "over docs/workflow/prompts/1.2_compliance_matrix.md"
+    ) in txt1
+    assert "keep your version: merge what you want, then delete the _upstream copy" in txt1
 
     (up_dir / "2.2_material_topology_brief.md").write_text("# v2\n", encoding="utf-8")
     txt2 = st.format_status(st.collect_status(proj))
     assert "2 upstream prompt updates pending review" in txt2
+    assert (
+        "take upstream: copy docs/workflow/_upstream/prompts/2.2_material_topology_brief.md "
+        "over docs/workflow/prompts/2.2_material_topology_brief.md"
+    ) in txt2
 
 
 def test_walk_all_22_prompts_exactly_once_in_order(
@@ -437,12 +446,18 @@ def test_assume_fea_tools_env_var_stubs_tool_detection(
 
     res_absent = st._check_smoke_status(proj, run_smoke=False)
     assert res_absent["fea_tools_available"] is False
+    assert res_absent["tools_assumed"] is False
     assert res_absent["status"] == "not_run"
 
     monkeypatch.setenv("EMDW_ASSUME_FEA_TOOLS", "1")
     res_stubbed = st._check_smoke_status(proj, run_smoke=False)
     assert res_stubbed["fea_tools_available"] is True
+    assert res_stubbed["tools_assumed"] is True
     assert res_stubbed["status"] == "not_run"
+
+    formatted = st.format_status(st.collect_status(proj))
+    assert "tools=assumed (EMDW_ASSUME_FEA_TOOLS=1)" in formatted
+    assert "tools=ready" not in formatted
 
     marker = proj / "docs" / "workflow" / "smoke_status.json"
     marker.parent.mkdir(parents=True, exist_ok=True)

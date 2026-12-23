@@ -495,12 +495,16 @@ def _plan_workflow_refresh(
             plan.append(("unchanged", rel, new_bytes))
             continue
         recorded_sha = sf_by_path.get(rel) or None
+        has_pending_conflict = (resolved_target / _conflict_upstream_path(rel)).is_file()
         if recorded_sha is not None and disk_sha == recorded_sha:
             plan.append(("update", rel, new_bytes))
+        elif recorded_sha is not None and new_sha == recorded_sha:
+            if force and has_pending_conflict:
+                plan.append(("overwrite", rel, new_bytes))
+            else:
+                plan.append(("keep_local", rel, new_bytes))
         elif force:
             plan.append(("overwrite", rel, new_bytes))
-        elif recorded_sha is not None and new_sha == recorded_sha:
-            plan.append(("keep_local", rel, new_bytes))
         else:
             plan.append(("conflict_skip", rel, new_bytes))
     return plan
@@ -1424,10 +1428,17 @@ def update_project_materials(
                 sib_dest = resolved_target / sib_rel
                 sib_dest.parent.mkdir(parents=True, exist_ok=True)
                 sib_dest.write_bytes(new_bytes)
+                sf_by_path[rel] = {
+                    "target_path": rel,
+                    "bytes": len(new_bytes),
+                    "sha256": hashlib.sha256(new_bytes).hexdigest(),
+                }
                 skipped_wf_count += 1
                 print(
                     f"Locally modified workflow file skipped: {rel} "
-                    f"(wrote upstream copy to {sib_rel}; pass --force with --refresh-workflow to overwrite).",
+                    f"(wrote upstream copy to {sib_rel}; "
+                    f"take upstream: copy {sib_rel} over {rel}; "
+                    f"keep your version: merge what you want, then delete the _upstream copy).",
                     file=sys.stderr,
                 )
                 continue
@@ -1537,7 +1548,14 @@ def main(argv: list[str] | None = None) -> int:
         help="At bootstrap, create a project-local .venv and install core dependencies (prefers uv).",
     )
     parser.add_argument("--init-git", action="store_true", help="Initialize a fresh Git repository with a Day-1 commit.")
-    parser.add_argument("--force", action="store_true", help="Overwrite target directory if it already exists.")
+    parser.add_argument(
+        "--force",
+        action="store_true",
+        help=(
+            "Overwrite target directory if it already exists; with --update-materials --refresh-workflow, "
+            "overwrite only conflicted workflow files (preserving locally tailored files whose upstream is unchanged)."
+        ),
+    )
     parser.add_argument(
         "--allow-dirty",
         action="store_true",

@@ -91,7 +91,10 @@ def _build_common_parser(*, suppress_defaults: bool = False) -> argparse.Argumen
         "--force",
         action="store_true",
         default=d_false,
-        help="With --refresh-workflow, overwrite locally modified workflow files instead of writing docs/workflow/_upstream/ copies.",
+        help=(
+            "With --refresh-workflow, overwrite only conflicted workflow files instead of staging "
+            "docs/workflow/_upstream/ copies (preserves locally tailored files whose upstream is unchanged)."
+        ),
     )
     return common
 

@@ -257,6 +257,7 @@ def _extract_open_human_gate_items(project_root: Path, gate_num: int) -> list[st
 
 
 def _check_smoke_status(project_root: Path, *, run_smoke: bool) -> dict[str, Any]:
+    # EMDW_ASSUME_FEA_TOOLS=1 is for tests only; it stubs tool availability without fabricating smoke_status.json.
     assume_tools = os.environ.get("EMDW_ASSUME_FEA_TOOLS") == "1"
     has_gmsh = assume_tools or (importlib.util.find_spec("gmsh") is not None)
     has_meshio = assume_tools or (importlib.util.find_spec("meshio") is not None)
@@ -313,6 +314,7 @@ def _check_smoke_status(project_root: Path, *, run_smoke: bool) -> dict[str, Any
         "has_meshio": has_meshio,
         "has_getdp": has_getdp,
         "fea_tools_available": fea_tools_ok,
+        "tools_assumed": assume_tools,
         "smoke_test_present": test_file.is_file(),
         "status": status,
     }
@@ -468,9 +470,24 @@ def collect_status(project_root: Path = PROJECT_ROOT, *, run_smoke: bool = False
     if pending_upstream_updates:
         n_up = len(pending_upstream_updates)
         noun = "update" if n_up == 1 else "updates"
-        warnings.append(
-            f"{n_up} upstream prompt {noun} pending review in docs/workflow/_upstream/"
-        )
+        choices: list[str] = []
+        for up_rel in pending_upstream_updates:
+            suffix = up_rel[len("docs/workflow/_upstream/"):]
+            local_rel = suffix if suffix.startswith(".agents/") else f"docs/workflow/{suffix}"
+            choices.append(
+                f"take upstream: copy {up_rel} over {local_rel}; "
+                "keep your version: merge what you want, then delete the _upstream copy"
+            )
+        if n_up == 1:
+            warnings.append(
+                f"{n_up} upstream prompt {noun} pending review in docs/workflow/_upstream/ — "
+                f"{choices[0]}"
+            )
+        else:
+            detail = "\n".join(f"    - {c}" for c in choices)
+            warnings.append(
+                f"{n_up} upstream prompt {noun} pending review in docs/workflow/_upstream/\n{detail}"
+            )
 
     # Per-prompt completion predicates covering ALL 22 prompts in strict order (H1/J1)
     prompt_done: dict[str, bool] = {
@@ -710,7 +727,13 @@ def format_status(report: dict[str, Any]) -> str:
     refs_err_count = len(chk["references_links_errors"])
     refs_label = "valid" if chk["references_links_ok"] else f"{refs_err_count} error(s)"
     smoke_ok = smoke["fea_tools_available"] and smoke["status"] == "passed"
-    smoke_label = f"tools={'ready' if smoke['fea_tools_available'] else 'missing'}, smoke={smoke['status']}"
+    if smoke.get("tools_assumed"):
+        tools_str = "assumed (EMDW_ASSUME_FEA_TOOLS=1)"
+    elif smoke["fea_tools_available"]:
+        tools_str = "ready"
+    else:
+        tools_str = "missing"
+    smoke_label = f"tools={tools_str}, smoke={smoke['status']}"
     completed_count = len(report["completed_prompts"])
 
     lines = [

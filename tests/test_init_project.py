@@ -2450,6 +2450,11 @@ def test_workflow_bundle_mission_brief_skills_and_refresh_flag(tmp_path: Path) -
     assert p12.read_text(encoding="utf-8") == "# local customization\n"
     p12_up = target / "docs" / "workflow" / "_upstream" / "prompts" / "1.2_compliance_matrix.md"
     assert p12_up.is_file() and "# Prompt 1.2:" in p12_up.read_text(encoding="utf-8")
+    assert (
+        "take upstream: copy docs/workflow/_upstream/prompts/1.2_compliance_matrix.md "
+        "over docs/workflow/prompts/1.2_compliance_matrix.md"
+    ) in upd_ref.stderr
+    assert "keep your version: merge what you want, then delete the _upstream copy" in upd_ref.stderr
     # Ensure docs/workflow/prompts/ has only ONE 1.2_*.md file (never shadowed by *.upstream.md)
     assert len(list((target / "docs" / "workflow" / "prompts").glob("1.2_*.md"))) == 1
 
@@ -2462,6 +2467,11 @@ def test_workflow_bundle_mission_brief_skills_and_refresh_flag(tmp_path: Path) -
         check=False,
     )
     assert "1 upstream prompt update pending review" in st_up.stdout
+    assert (
+        "take upstream: copy docs/workflow/_upstream/prompts/1.2_compliance_matrix.md "
+        "over docs/workflow/prompts/1.2_compliance_matrix.md"
+    ) in st_up.stdout
+    assert "keep your version: merge what you want, then delete the _upstream copy" in st_up.stdout
 
     # --force WITHOUT --refresh-workflow is rejected
     bad_force = subprocess.run(
@@ -2974,6 +2984,10 @@ def test_refresh_workflow_three_way_compare(
     )
     err = capsys.readouterr().err
     assert f"Locally modified workflow file skipped: {rel_22}" in err
+    assert (
+        f"take upstream: copy docs/workflow/_upstream/prompts/2.2_material_topology_brief.md over {rel_22}"
+    ) in err
+    assert "keep your version: merge what you want, then delete the _upstream copy" in err
     assert p22.read_text(encoding="utf-8") == tailored_22
     assert up_22.is_file() and up_22.read_bytes() == upstream_22_v2
     assert len([p for p in (target / "docs" / "workflow" / "_upstream").rglob("*") if p.is_file()]) == 1
@@ -2982,9 +2996,68 @@ def test_refresh_workflow_three_way_compare(
         [sys.executable, "scripts/status.py"], cwd=target, capture_output=True, text=True, check=False
     )
     assert "1 upstream prompt update pending review" in st_conflict.stdout
+    assert (
+        f"take upstream: copy docs/workflow/_upstream/prompts/2.2_material_topology_brief.md over {rel_22}"
+    ) in st_conflict.stdout
+    assert "keep your version: merge what you want, then delete the _upstream copy" in st_conflict.stdout
+
+    # L1: Refreshing again WITHOUT deleting the copy keeps warning and does not re-skip
+    init_mod.update_project_materials(
+        target=target, allow_dirty=True, refresh_workflow=True
+    )
+    err = capsys.readouterr().err
+    assert "Locally modified workflow file skipped" not in err
+    assert up_22.is_file() and up_22.read_bytes() == upstream_22_v2
+    st_still_pending = subprocess.run(
+        [sys.executable, "scripts/status.py"], cwd=target, capture_output=True, text=True, check=False
+    )
+    assert "1 upstream prompt update pending review" in st_still_pending.stdout
+
+    # L1: Merge upstream into local (keeping tailoring) and delete _upstream copy -> silent refresh
+    merged_22 = tailored_22 + "\n# merged upstream v2 update for 2.2\n"
+    p22.write_text(merged_22, encoding="utf-8")
+    up_22.unlink()
+    init_mod._remove_stale_upstream_copy(target, rel_22)
+    if (target / "docs" / "workflow" / "_upstream").exists():
+        import shutil as _shutil
+        _shutil.rmtree(target / "docs" / "workflow" / "_upstream")
+    init_mod.update_project_materials(
+        target=target, allow_dirty=True, refresh_workflow=True
+    )
+    err = capsys.readouterr().err
+    assert "Locally modified workflow file skipped" not in err
+    assert p22.read_text(encoding="utf-8") == merged_22
+    assert not (target / "docs" / "workflow" / "_upstream").exists()
+    st_merged = subprocess.run(
+        [sys.executable, "scripts/status.py"], cwd=target, capture_output=True, text=True, check=False
+    )
+    assert "upstream prompt update" not in st_merged.stdout
+
+    # L1: A second upstream change (v3) triggers exactly one new _upstream copy
+    upstream_22_v3 = upstream_22_v2 + b"\n# upstream v3 update for 2.2\n"
+
+    def _render_v3(mats, stds, sha):
+        bundle = orig_render(mats, stds, sha)
+        bundle[rel_11] = upstream_11_v2
+        bundle[rel_22] = upstream_22_v3
+        return bundle
+
+    monkeypatch.setattr(init_mod, "_render_project_workflow_bundle", _render_v3)
+    init_mod.update_project_materials(
+        target=target, allow_dirty=True, refresh_workflow=True
+    )
+    err = capsys.readouterr().err
+    assert f"Locally modified workflow file skipped: {rel_22}" in err
+    assert p22.read_text(encoding="utf-8") == merged_22
+    assert up_22.is_file() and up_22.read_bytes() == upstream_22_v3
+    assert len([p for p in (target / "docs" / "workflow" / "_upstream").rglob("*") if p.is_file()]) == 1
+    st_v3 = subprocess.run(
+        [sys.executable, "scripts/status.py"], cwd=target, capture_output=True, text=True, check=False
+    )
+    assert "1 upstream prompt update pending review" in st_v3.stdout
 
     # 4. User resolves conflict by adopting upstream (local == upstream) -> base SHA updated, stale copy deleted
-    p22.write_bytes(upstream_22_v2)
+    p22.write_bytes(upstream_22_v3)
     init_mod.update_project_materials(
         target=target, allow_dirty=True, refresh_workflow=True
     )
@@ -2992,19 +3065,85 @@ def test_refresh_workflow_three_way_compare(
     assert not (target / "docs" / "workflow" / "_upstream").exists()
     lock_resolved = json.loads((target / "library_lock.json").read_text(encoding="utf-8"))
     rec_22 = next(e for e in lock_resolved["scaffold_files"] if e["target_path"] == rel_22)
-    assert rec_22["sha256"] == hashlib.sha256(upstream_22_v2).hexdigest()
+    assert rec_22["sha256"] == hashlib.sha256(upstream_22_v3).hexdigest()
 
     st_resolved = subprocess.run(
         [sys.executable, "scripts/status.py"], cwd=target, capture_output=True, text=True, check=False
     )
     assert "upstream prompt update" not in st_resolved.stdout
 
-    # Re-tailoring after resolution against unchanged upstream v2 is silent again
-    p22.write_bytes(upstream_22_v2 + b"\n# second local tweak\n")
+    # Re-tailoring after resolution against unchanged upstream v3 is silent again
+    p22.write_bytes(upstream_22_v3 + b"\n# second local tweak\n")
     init_mod.update_project_materials(
         target=target, allow_dirty=True, refresh_workflow=True
     )
     err = capsys.readouterr().err
     assert "Locally modified workflow file skipped" not in err
     assert not (target / "docs" / "workflow" / "_upstream").exists()
+
+
+def test_refresh_workflow_force_only_replaces_conflicts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """L2: --force with --refresh-workflow overwrites only conflicted files and preserves keep_local tailoring."""
+    import scripts.init_project as init_mod
+
+    target = tmp_path / "l2_force_scope"
+    init_mod.bootstrap_project(
+        target=target,
+        project_name="L2_Force_Scope",
+        material_ids=["vac_vacodur_49"],
+        standard_ids=[],
+        allow_dirty=True,
+    )
+
+    rel_12 = "docs/workflow/prompts/1.2_compliance_matrix.md"
+    rel_22 = "docs/workflow/prompts/2.2_material_topology_brief.md"
+    p12 = target / rel_12
+    p22 = target / rel_22
+
+    tailored_12 = p12.read_text(encoding="utf-8") + "\n# keep local 1.2\n"
+    tailored_22 = p22.read_text(encoding="utf-8") + "\n# conflict local 2.2\n"
+    p12.write_text(tailored_12, encoding="utf-8")
+    p22.write_text(tailored_22, encoding="utf-8")
+
+    orig_render = init_mod._render_project_workflow_bundle
+    upstream_22_v2 = p22.read_bytes().replace(b"\n# conflict local 2.2\n", b"\n# upstream v2 2.2\n")
+
+    def _render_conflict_22(mats, stds, sha):
+        bundle = orig_render(mats, stds, sha)
+        bundle[rel_22] = upstream_22_v2
+        return bundle
+
+    monkeypatch.setattr(init_mod, "_render_project_workflow_bundle", _render_conflict_22)
+    capsys.readouterr()
+
+    # Dry-run shows Overwrite (--force) only for conflicted 2.2, not keep_local 1.2
+    init_mod.update_project_materials(
+        target=target, allow_dirty=True, refresh_workflow=True, force_refresh=True, dry_run=True
+    )
+    dry_out = capsys.readouterr().out
+    assert f"Overwrite (--force): {rel_22}" in dry_out
+    assert f"Overwrite (--force): {rel_12}" not in dry_out
+    assert "1 locally tailored (upstream unchanged)" in dry_out
+
+    # Real --force run replaces only 2.2; 1.2 tailoring survives
+    init_mod.update_project_materials(
+        target=target, allow_dirty=True, refresh_workflow=True, force_refresh=True
+    )
+    capsys.readouterr()
+    assert p22.read_bytes() == upstream_22_v2
+    assert p12.read_text(encoding="utf-8") == tailored_12
+    assert not (target / "docs" / "workflow" / "_upstream").exists()
+    lock_after = json.loads((target / "library_lock.json").read_text(encoding="utf-8"))
+    rec_22 = next(e for e in lock_after["scaffold_files"] if e["target_path"] == rel_22)
+    assert rec_22["sha256"] == hashlib.sha256(upstream_22_v2).hexdigest()
+
+    # Full reset remains possible by deleting the local file and refreshing without --force
+    p12.unlink()
+    init_mod.update_project_materials(
+        target=target, allow_dirty=True, refresh_workflow=True
+    )
+    capsys.readouterr()
+    assert p12.is_file() and "# keep local 1.2" not in p12.read_text(encoding="utf-8")
 
