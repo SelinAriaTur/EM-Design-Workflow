@@ -54,7 +54,14 @@ def test_validate_config_reports_paths_and_plausibility_warnings(
     cfg_path = tmp_path / "design_requirements.json"
     cfg_path.write_text(json.dumps(raw, indent=2), encoding="utf-8")
 
-    rc = vc.main([str(cfg_path), "--schema", str(SCHEMA_CFG)])
+    # H6a: flipped-status example copy MUST fail example-similarity guard when --example is passed
+    rc_sim = vc.main([str(cfg_path), "--schema", str(SCHEMA_CFG), "--example", str(EXAMPLE_CFG)])
+    err_sim = capsys.readouterr().err
+    assert rc_sim == 1
+    assert "identical to design_requirements.example.json" in err_sim
+
+    # Passing a nonexistent --example path isolates plausibility-warning verification
+    rc = vc.main([str(cfg_path), "--schema", str(SCHEMA_CFG), "--example", str(tmp_path / "no_ex.json")])
     out = capsys.readouterr().out
     assert rc == 0
     assert "[WARN] regulatory_envelope.max_outer_diameter_m:" in out
@@ -63,11 +70,14 @@ def test_validate_config_reports_paths_and_plausibility_warnings(
     assert "[WARN] permanent_magnet.coercivity_hcj_20c_a_m:" in out
     assert "[WARN] regulatory_envelope.base_speed_rpm:" in out
 
-    # Invalid config reports dotted JSON path without Python traceback
-    raw["unexpected_top_key"] = 42
+    # H6c: Unknown typo key & schema violation are deduplicated with difflib suggestion
+    raw["winding_and_cooling"]["coolant_typ"] = "water"
+    raw["electrical_operating_limits"]["inverter_modulation_index_max"] = 1.5
     cfg_path.write_text(json.dumps(raw, indent=2), encoding="utf-8")
-    rc_bad = vc.main([str(cfg_path), "--schema", str(SCHEMA_CFG)])
+    rc_bad = vc.main([str(cfg_path), "--schema", str(SCHEMA_CFG), "--example", str(tmp_path / "no_ex.json")])
     err = capsys.readouterr().err
     assert rc_bad == 1
-    assert "unexpected_top_key" in err
     assert "Traceback" not in err
+    assert "did you mean: coolant_type" in err
+    assert err.count("winding_and_cooling.coolant_typ:") == 1
+    assert err.count("electrical_operating_limits.inverter_modulation_index_max:") == 1

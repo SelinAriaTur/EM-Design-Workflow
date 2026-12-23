@@ -7,7 +7,7 @@ import math
 import warnings
 from datetime import datetime
 from pathlib import Path
-from typing import Literal, Optional
+from typing import Any, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -543,6 +543,80 @@ def check_config_plausibility(cfg: DesignRequirements) -> list[str]:
             _warn(path, f"{val:g} Pa looks like MPa, did you mean {val * 1e6:g} Pa?")
 
     return issues
+
+
+EXAMPLE_SIMILARITY_WARN_RATIO = 0.70
+EXAMPLE_SIMILARITY_BLOCK_RATIO = 0.85
+
+
+def _flatten_scalar_leaves(obj: Any, prefix: str = "") -> dict[str, Any]:
+    leaves: dict[str, Any] = {}
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            sub_key = f"{prefix}.{k}" if prefix else str(k)
+            leaves.update(_flatten_scalar_leaves(v, sub_key))
+    elif isinstance(obj, list):
+        for idx, item in enumerate(obj):
+            sub_key = f"{prefix}[{idx}]"
+            leaves.update(_flatten_scalar_leaves(item, sub_key))
+    else:
+        leaves[prefix] = obj
+    return leaves
+
+
+def compare_with_example_config(
+    raw: dict[str, Any],
+    example_raw: dict[str, Any],
+) -> tuple[int, int]:
+    """Return `(identical_count, total_example_leaves)` comparing scalar leaves against the example."""
+    ex_leaves = _flatten_scalar_leaves(example_raw)
+    cfg_leaves = _flatten_scalar_leaves(raw)
+    if not ex_leaves:
+        return 0, 0
+    identical = sum(
+        1
+        for k, ex_val in ex_leaves.items()
+        if k in cfg_leaves and type(cfg_leaves[k]) is type(ex_val) and cfg_leaves[k] == ex_val
+    )
+    return identical, len(ex_leaves)
+
+
+def check_example_similarity(
+    raw: dict[str, Any],
+    example_path: str | Path,
+    *,
+    warn_ratio: float = EXAMPLE_SIMILARITY_WARN_RATIO,
+    block_ratio: float = EXAMPLE_SIMILARITY_BLOCK_RATIO,
+) -> tuple[int, int, str | None, bool]:
+    """Check how closely `raw` matches `design_requirements.example.json`.
+
+    Returns `(identical, total, message_or_none, is_blocker)`.
+    """
+    ex_path = Path(example_path)
+    if not ex_path.is_file():
+        return 0, 0, None, False
+    example_raw = json.loads(ex_path.read_text(encoding="utf-8"))
+    identical, total = compare_with_example_config(raw, example_raw)
+    if total == 0:
+        return 0, 0, None, False
+    ratio = identical / total
+    if ratio >= block_ratio:
+        return (
+            identical,
+            total,
+            f"{identical} of {total} values ({ratio:.0%}) are identical to "
+            "design_requirements.example.json — customize project parameters before Gate 3 freeze.",
+            True,
+        )
+    if ratio >= warn_ratio:
+        return (
+            identical,
+            total,
+            f"{identical} of {total} values ({ratio:.0%}) are identical to "
+            "design_requirements.example.json — verify all fields match your project.",
+            False,
+        )
+    return identical, total, None, False
 
 
 def load_design_requirements(

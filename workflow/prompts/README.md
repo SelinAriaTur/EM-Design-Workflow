@@ -25,6 +25,6 @@ Copy-paste prompts synchronized with [EM_Design_Workflow_Master.md](../playbook/
 | **Prompt 6.3a** | Stage 6 | Antigravity | No-load alignment, mesh convergence & cross-saturated flux-map LUT | [phases_6_to_7_fea_and_freeze.md](phases_6_to_7_fea_and_freeze.md) |
 | **Prompt 6.3b** | Stage 6 | Antigravity | Dynamic SC ODE + $T_{\text{sc,pk}}$, full-360° FEA, NVH/LPTN closure & demag audit | [phases_6_to_7_fea_and_freeze.md](phases_6_to_7_fea_and_freeze.md) |
 | **Prompt 7.1** | Stage 7 | Antigravity | Stage-6-calibrated surrogate Pareto (`pymoo`), efficiency map & DFM audit | [phases_6_to_7_fea_and_freeze.md](phases_6_to_7_fea_and_freeze.md) |
-| **Prompt 7.2** | Stage 7 | Antigravity | Consolidate modular `.antigravity/skills/*/SKILL.md` | [phases_6_to_7_fea_and_freeze.md](phases_6_to_7_fea_and_freeze.md) |
+| **Prompt 7.2** | Stage 7 | Antigravity | Consolidate modular `.agents/skills/*/SKILL.md` | [phases_6_to_7_fea_and_freeze.md](phases_6_to_7_fea_and_freeze.md) |
 | **Prompt 7.3** | Stage 7 | Antigravity | Engineering Design Report (`design_report_v1.md`), CAD/BOM & Baseline v3 | [phases_6_to_7_fea_and_freeze.md](phases_6_to_7_fea_and_freeze.md) |
 | **Prompt 7.4** | Stage 7 | Antigravity (Fresh Audit Subagent) | Full Stage 1 Constraint ID regulatory & homologation compliance audit | [phases_6_to_7_fea_and_freeze.md](phases_6_to_7_fea_and_freeze.md) |

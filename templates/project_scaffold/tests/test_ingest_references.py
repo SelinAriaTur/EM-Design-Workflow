@@ -42,12 +42,17 @@ def _init_project_dir(tmp_path: Path, name: str = "proj") -> Path:
 
 
 def test_hash_match_upstream_and_lock(tmp_path: Path) -> None:
+    import os
+
     proj = _init_project_dir(tmp_path, "proj_hash")
     upstream = tmp_path / "EM-Design-Workflow"
     (upstream / "datasheets").mkdir(parents=True, exist_ok=True)
 
     pdf_up = proj / "docs" / "references" / "inbox" / "drop_upstream.pdf"
     sha_up = _make_pdf(pdf_up, b"%PDF-1.4\n%upstream-match\n" + b"a" * 1200)
+    # H7: distinct mtime date vs upstream url_checked_on (2026-12-01)
+    mtime_ts = dt.datetime(2025, 7, 19, 12, 0, tzinfo=dt.timezone.utc).timestamp()
+    os.utime(pdf_up, (mtime_ts, mtime_ts))
     pdf_lock = proj / "docs" / "references" / "inbox" / "drop_lock.pdf"
     sha_lock = _make_pdf(pdf_lock, b"%PDF-1.4\n%lock-match\n" + b"b" * 1200)
 
@@ -100,7 +105,7 @@ def test_hash_match_upstream_and_lock(tmp_path: Path) -> None:
     assert up_entry["title"] == "Sample Grade"
     assert up_entry["url"] == "https://example.org/vac-sample.pdf"
     assert up_entry["access"] == "public_direct"
-    assert str(up_entry["retrieved_on"]) == "2026-12-01"
+    assert str(up_entry["retrieved_on"]) == "2025-07-19"
     assert up_entry["revision"] == "Rev A"
     assert up_entry["sha256"] == sha_up
 
@@ -593,4 +598,90 @@ def test_fetch_verifies_sha_and_sets_checked_only_on_match(
     assert good_entry["online_matches_local"] is True
     assert str(good_entry["url_checked_on"]) == dt.date.today().isoformat()
     assert "docs/references/datasheets/Bad.pdf" not in entries
+    assert "Fetch summary: 1 fetched, 1 failed, 1 manual." in captured.out
+
+
+def test_fetch_ssl_cert_error_prints_macos_hint_and_summary(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """H5: SSLCertVerificationError prints Install Certificates.command + browser/inbox hint and summary."""
+    import ssl
+    import urllib.error
+
+    proj = _init_project_dir(tmp_path, "proj_ssl")
+    upstream = tmp_path / "EM-Design-Workflow"
+    (upstream / "datasheets").mkdir(parents=True, exist_ok=True)
+    (proj / "library_lock.json").write_text(
+        json.dumps(
+            {
+                "upstream_repo": "EM-Design-Workflow",
+                "files": [],
+                "link_only_pdfs": [
+                    {
+                        "origin": "pdf:toray_t1000g",
+                        "source_path": "datasheets/sleeves/Toray.pdf",
+                        "target_path": "docs/references/datasheets/Toray.pdf",
+                        "url": "https://example.org/toray.pdf",
+                        "access": "public_direct",
+                        "expected_sha256": "c" * 64,
+                    },
+                    {
+                        "origin": "pdf:reg_doc",
+                        "source_path": "datasheets/magnets/Reg.pdf",
+                        "target_path": "docs/references/datasheets/Reg.pdf",
+                        "url": "https://example.org/reg.pdf",
+                        "access": "registration",
+                        "expected_sha256": "d" * 64,
+                    },
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    def _ssl_fail(url: str, dest: Path, timeout_s: float = 30.0) -> None:
+        raise urllib.error.URLError(ssl.SSLCertVerificationError(1, "CERTIFICATE_VERIFY_FAILED"))
+
+    monkeypatch.setattr(ir, "_download_url", _ssl_fail)
+    rc = ir.main(["--project-root", str(proj), "--upstream", str(upstream), "--fetch"])
+    captured = capsys.readouterr()
+    assert rc == 1
+    assert "Install Certificates.command" in captured.err
+    assert "docs/references/inbox/" in captured.err
+    assert "Fetch summary: 0 fetched, 1 failed, 1 manual." in captured.out
+
+
+def test_ingest_prints_result_lines_before_pytest_output(tmp_path: Path) -> None:
+    """H8: Piped stdout shows `Ingested PDF:` before pytest summary output."""
+    import subprocess
+
+    proj = _init_project_dir(tmp_path, "proj_order")
+    scripts_dst = proj / "scripts"
+    scripts_dst.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(SCAFFOLD_ROOT / "scripts" / "ingest_references.py", scripts_dst / "ingest_references.py")
+    pdf = proj / "docs" / "references" / "inbox" / "std.pdf"
+    _make_pdf(pdf, b"%PDF-1.4\n%order\n" + b"o" * 1200)
+
+    res = subprocess.run(
+        [
+            sys.executable,
+            "scripts/ingest_references.py",
+            "--upstream",
+            str(tmp_path / "none"),
+            "--kind",
+            "regulation",
+            "--issuer",
+            "IEC",
+            "--title",
+            "60034",
+        ],
+        cwd=proj,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode == 0, res.stderr + res.stdout
+    idx_ingest = res.stdout.find("Ingested PDF:")
+    idx_pytest = res.stdout.find("passed")
+    assert idx_ingest != -1 and idx_pytest != -1 and idx_ingest < idx_pytest
 

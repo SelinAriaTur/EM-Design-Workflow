@@ -216,7 +216,8 @@ def test_bootstrap_excludes_cache_directories_and_files(tmp_path: Path, monkeypa
     for sub in ("regulations", "datasheets", "assumptions", "rejected"):
         assert (target / "docs" / "references" / sub).is_dir()
     assert (target / "data" / "materials").is_dir()
-    assert (target / ".antigravity" / "skills").is_dir()
+    assert (target / ".agents" / "skills").is_dir()
+    assert not (target / ".antigravity").exists()
 
 
 def test_scaffold_files_hashed_and_drift_reported_informationally(tmp_path: Path) -> None:
@@ -1247,9 +1248,68 @@ def test_downstream_config_loader_validates_project_config(tmp_path: Path) -> No
     assert ex_fail.returncode != 0
     assert "EXAMPLE" in (ex_fail.stdout + ex_fail.stderr)
 
-    # Setting status to 'FROZEN_BASE' passes Gate 3
+    # H6a: flipping ONLY status to 'FROZEN_BASE' on an example copy must FAIL similarity guard
+    raw_flipped = json.loads(example_cfg.read_text(encoding="utf-8"))
+    raw_flipped["project_metadata"]["status"] = "FROZEN_BASE"
+    proj_cfg.write_text(json.dumps(raw_flipped, indent=2) + "\n", encoding="utf-8")
+    sim_fail = subprocess.run(
+        [sys.executable, "-m", "pytest", "tests/test_config_loader.py", "-q"],
+        cwd=target,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert sim_fail.returncode != 0
+    assert "identical to design_requirements.example.json" in (sim_fail.stdout + sim_fail.stderr)
+
+    # Customized project config with FROZEN_BASE passes Gate 3
     raw_frozen = json.loads(example_cfg.read_text(encoding="utf-8"))
+    raw_frozen["project_metadata"]["project_name"] = "Custom_EV_PMSM"
+    raw_frozen["project_metadata"]["version"] = "2.0.0"
     raw_frozen["project_metadata"]["status"] = "FROZEN_BASE"
+    raw_frozen["project_metadata"]["timestamp_utc"] = "2026-12-23T12:00:00Z"
+    raw_frozen["machine_topology"]["rotor_type"] = "ipm_v"
+    raw_frozen["machine_topology"]["winding_type"] = "fractional_slot_concentrated"
+    raw_frozen["regulatory_envelope"]["max_outer_diameter_m"] = 0.240
+    raw_frozen["regulatory_envelope"]["stator_housing_radial_thickness_m"] = 0.012
+    raw_frozen["regulatory_envelope"]["max_axial_length_m"] = 0.310
+    raw_frozen["regulatory_envelope"]["max_active_mass_kg"] = 24.0
+    raw_frozen["regulatory_envelope"]["base_speed_rpm"] = 5500.0
+    raw_frozen["regulatory_envelope"]["max_operating_speed_rpm"] = 18000.0
+    raw_frozen["regulatory_envelope"]["overspeed_factor"] = 1.25
+    raw_frozen["regulatory_envelope"]["t_ambient_min_c"] = -40.0
+    raw_frozen["regulatory_envelope"]["mechanical_airgap_min_m"] = 0.0008
+    raw_frozen["regulatory_envelope"]["non_active_axial_allowance_m"] = 0.055
+    raw_frozen["regulatory_envelope"]["operating_altitude_m"] = 2000.0
+    raw_frozen["regulatory_envelope"]["banned_materials"] = ["beryllium", "cadmium"]
+    raw_frozen["duty_cycle_and_objectives"]["continuous_active_power_w"] = 150000.0
+    raw_frozen["duty_cycle_and_objectives"]["peak_regen_power_w"] = 280000.0
+    raw_frozen["duty_cycle_and_objectives"]["peak_pulse_duration_s"] = 15.0
+    raw_frozen["duty_cycle_and_objectives"]["mass_equivalence_kg_per_kw_loss"] = 0.8
+    raw_frozen["duty_cycle_and_objectives"]["housing_mass_overhead_ratio"] = 0.5
+    raw_frozen["duty_cycle_and_objectives"]["operating_points"] = [
+        {"point_id": "OP1_CITY", "speed_rpm": 5000.0, "torque_nm": 250.0, "weight": 0.5, "mode": "drive"},
+        {"point_id": "OP2_HWY", "speed_rpm": 12000.0, "torque_nm": 90.0, "weight": 0.35, "mode": "drive"},
+        {"point_id": "OP3_BRK", "speed_rpm": 10000.0, "torque_nm": -150.0, "weight": 0.15, "mode": "regen"},
+    ]
+    raw_frozen["electrical_operating_limits"]["v_dc_bus_nominal_v"] = 700.0
+    raw_frozen["electrical_operating_limits"]["v_dc_bus_min_v"] = 560.0
+    raw_frozen["electrical_operating_limits"]["v_dc_bus_max_v"] = 850.0
+    raw_frozen["electrical_operating_limits"]["i_phase_max_arms"] = 580.0
+    raw_frozen["electrical_operating_limits"]["i_phase_cont_arms"] = 300.0
+    raw_frozen["electrical_operating_limits"]["f_switching_pwm_hz"] = 20000.0
+    raw_frozen["electrical_operating_limits"]["pdiv_min_v_pk"] = 2200.0
+    raw_frozen["electrical_operating_limits"]["peak_active_power_w"] = 300000.0
+    raw_frozen["rotor_sleeve"] = None
+    raw_frozen["open_parameters_for_sweep"] = []
+    raw_frozen["winding_and_cooling"]["stator_bore_sleeve_thickness_m"] = 0.0
+    raw_frozen["winding_and_cooling"]["coolant_inlet_temp_c"] = 55.0
+    raw_frozen["winding_and_cooling"]["max_winding_hotspot_c"] = 180.0
+    raw_frozen["winding_and_cooling"]["max_current_density_a_m2"] = 18000000.0
+    raw_frozen["demagnetization_fault_cases"][0].update({"i_d_pk_a": -250.0, "i_q_pk_a": 700.0})
+    raw_frozen["demagnetization_fault_cases"][1].update({"i_d_pk_a": -300.0, "i_q_pk_a": -680.0})
+    raw_frozen["demagnetization_fault_cases"][2].update({"i_d_pk_a": -800.0, "i_q_pk_a": 0.0})
+    raw_frozen["demagnetization_fault_cases"][7].update({"i_d_pk_a": -550.0, "i_q_pk_a": 500.0})
     proj_cfg.write_text(json.dumps(raw_frozen, indent=2) + "\n", encoding="utf-8")
 
     ok = subprocess.run(
@@ -2291,7 +2351,26 @@ def test_workflow_bundle_mission_brief_skills_and_refresh_flag(tmp_path: Path) -
     assert upd_silent.returncode == 0, upd_silent.stderr
     assert p12.read_text(encoding="utf-8") == "# local customization\n"
 
-    # Explicit --refresh-workflow refreshes docs/workflow/ and updates scaffold_files hash
+    # H3: --refresh-workflow without --force preserves local edit and writes *.upstream.md sibling
+    upd_ref_dry = subprocess.run(
+        [
+            sys.executable,
+            str(INIT_SCRIPT),
+            "--target",
+            str(target),
+            "--update-materials",
+            "--refresh-workflow",
+            "--dry-run",
+            "--allow-dirty",
+        ],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert upd_ref_dry.returncode == 0, upd_ref_dry.stderr
+    assert "Modified (skip -> docs/workflow/prompts/1.2_compliance_matrix.upstream.md)" in upd_ref_dry.stdout
+
     upd_ref = subprocess.run(
         [
             sys.executable,
@@ -2308,7 +2387,58 @@ def test_workflow_bundle_mission_brief_skills_and_refresh_flag(tmp_path: Path) -
         check=False,
     )
     assert upd_ref.returncode == 0, upd_ref.stderr
+    assert p12.read_text(encoding="utf-8") == "# local customization\n"
+    p12_up = target / "docs" / "workflow" / "prompts" / "1.2_compliance_matrix.upstream.md"
+    assert p12_up.is_file() and "# Prompt 1.2:" in p12_up.read_text(encoding="utf-8")
+
+    # --force WITHOUT --refresh-workflow is rejected
+    bad_force = subprocess.run(
+        [
+            sys.executable,
+            str(INIT_SCRIPT),
+            "--target",
+            str(target),
+            "--update-materials",
+            "--materials",
+            "vac_vacodur_49",
+            "--force",
+            "--allow-dirty",
+        ],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert bad_force.returncode != 0
+
+    # --refresh-workflow WITH --force overwrites the local edit
+    upd_force = subprocess.run(
+        [
+            sys.executable,
+            str(INIT_SCRIPT),
+            "--target",
+            str(target),
+            "--update-materials",
+            "--refresh-workflow",
+            "--force",
+            "--allow-dirty",
+        ],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert upd_force.returncode == 0, upd_force.stderr
     assert "# Prompt 1.2:" in p12.read_text(encoding="utf-8")
+
+    # H4: zero .antigravity references in bootstrapped SKILL.md, DECISION_GATES.md, and docs/workflow/
+    for check_file in (
+        target / "SKILL.md",
+        target / "docs" / "DECISION_GATES.md",
+        target / "docs" / "workflow" / "EM_Design_Workflow_Master.md",
+        target / "docs" / "workflow" / "prompts" / "7.2_consolidate_skills.md",
+    ):
+        assert ".antigravity" not in check_file.read_text(encoding="utf-8"), f"Found .antigravity in {check_file}"
 
 
 def test_list_catalog_grouped_and_update_validates_before_removal_log(tmp_path: Path) -> None:
@@ -2391,6 +2521,51 @@ def test_list_catalog_grouped_and_update_validates_before_removal_log(tmp_path: 
     assert "[DRY RUN]" in dry.stdout
     assert "Remove mat   : vac_vacodur_49" in dry.stdout
     assert (target / "library_lock.json").read_text(encoding="utf-8") == lock_before
+
+    # H8: dry-run labels byte-identical CSVs as Unchanged (not Update)
+    dry_same = subprocess.run(
+        [
+            sys.executable,
+            str(INIT_SCRIPT),
+            "--target",
+            str(target),
+            "--update-materials",
+            "--materials",
+            "vac_vacodur_49",
+            "--dry-run",
+            "--allow-dirty",
+        ],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert dry_same.returncode == 0, dry_same.stderr
+    assert "Unchanged    : data/materials/vac_vacodur49_bh.csv" in dry_same.stdout
+
+    # H8: unknown-ID error triggered via scripts/lock_materials.py hints lock_materials.py list
+    import os
+
+    env_proj = {**os.environ, "EM_LOCK_MATERIALS_CALLER": "1"}
+    bad_proj = subprocess.run(
+        [
+            sys.executable,
+            str(INIT_SCRIPT),
+            "--target",
+            str(target),
+            "--update-materials",
+            "--materials",
+            "vac_vacodur_99",
+            "--allow-dirty",
+        ],
+        cwd=REPO_ROOT,
+        env=env_proj,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert bad_proj.returncode != 0
+    assert "python3 scripts/lock_materials.py list" in bad_proj.stderr
 
 
 def test_absent_link_only_warning_points_to_inbox_ingest(tmp_path: Path, capsys) -> None:

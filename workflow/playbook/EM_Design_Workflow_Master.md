@@ -82,7 +82,7 @@ Define the operating domain, synthesize homologation constraints, capture the we
 # Prompt 1.1: Antigravity - Mission & Boundary Discovery
 Act as a principal electric powertrain engineer supporting an experienced machine-design peer. We are initiating the specification of a radial-flux permanent magnet synchronous machine (PMSM). Skip textbook explanations and focus strictly on project-specific discovery for the mission defined in docs/mission_brief.md.
 
-Read docs/mission_brief.md first. If docs/mission_brief.md is missing or still contains unfilled <...> / ___ placeholders, pause and ask the user to fill in those mission details before running web discovery.
+Read docs/mission_brief.md first. If docs/mission_brief.md is missing or still contains unfilled <...> / ___ placeholders on required (non-optional) fields, pause and ask the user to fill in those mission details before running web discovery (ignore lines marked Optional).
 
 Use live web search to deliver three concise, actionable outputs:
 1. Primary Standards & Regulatory PDF Acquisition List (for Stage 1 Step 3 collection into docs/references/inbox/):
@@ -343,7 +343,7 @@ STOP HERE and await explicit human approval before taking any write actions.
 # Prompt 4.2: Antigravity - Setup Plan Approval & Step B Execution
 Setup Plan Approved. Proceed with Step B Execution:
 1. Initialize/sync the local Python environment (uv/venv) with all approved dependencies (including extras: fea, opt, cad, report) and verify library_lock.json integrity against data/materials/ and docs/references/.
-2. Verify and tailor the bootstrapped repository directory layout: config/, docs/references/, data/materials/, src/ (config_loader.py, config_adapters.py, materials/, sizing/, thermal/, mechanics/, fea/, cad/, postproc/), tests/, and .antigravity/.
+2. Verify and tailor the bootstrapped repository directory layout: config/, docs/references/, data/materials/, src/ (config_loader.py, config_adapters.py, materials/, sizing/, thermal/, mechanics/, fea/, cad/, postproc/), tests/, and .agents/skills/.
 3. Verify/tailor AGENTS.md enforcing strict SI units, dynamic config loading via src/config_loader.py, zero fabricated material curves, active corpus hygiene (docs/references/{regulations,datasheets,assumptions}/, ignoring rejected/) with file+page citations, local-files-only execution during Stages 4-7, and mandatory physical assertion unit tests.
 4. Verify/tailor starter SKILL.md defining Gmsh 2D meshing, nonlinear GetDP/ElmerFEM execution, dynamic SC ODE solving, demagnetization/NVH post-processing, and CAD/deliverables export.
 5. Run baseline pytest checks and explicitly execute the shipped Gate 4 smoke suite: pytest tests/test_fea_smoke.py (backed by src/fea/toolchain_smoke.py: native Gmsh + nonlinear GetDP MovingBand2D smoke solve and pymoo NSGA-II smoke check); do NOT write a redundant throwaway smoke script.
@@ -531,7 +531,7 @@ Run multi-objective Pareto optimization, construct the full torque-speed-efficie
 #### Step-by-Step Actions
 1. **[Prompt 7.1]** Run multi-objective Pareto optimization around the passing Stage 6 baseline, generate the full torque-speed-efficiency map from `docs/flux_map_lut.csv`, and perform DFM tolerance and eccentricity sensitivity screening.
 2. **[Human action]** Review the Pareto trade-offs, efficiency map (`docs/efficiency_map.png`), and tolerance sensitivity (`docs/tolerance_sensitivity.md`) to select the single design point for freeze.
-3. **[Prompt 7.2]** Consolidate verified Stage 5–7 scripts into reusable, modular Antigravity skills under `.antigravity/skills/`.
+3. **[Prompt 7.2]** Consolidate verified Stage 5–7 scripts into reusable, modular Antigravity skills under `.agents/skills/`.
 4. **[Prompt 7.3]** Export the complete design deliverables package: verified 3D `STEP` and 2D `DXF` CAD files, tolerance-propagated BOM weight-range rollup, prioritized prototyping/next-iteration recommendations, the consolidated Engineering Design Report (MD/PDF/JSON), and the Baseline v3 Design Freeze block.
 5. **[Human or AI-agent-assisted]** Inspect the exported `STEP`/`DXF` geometry, BOM mass rollup, and Design Report, then update `docs/Baseline_Requirements_Master.md` directly to Baseline v3.
 6. **[Prompt 7.4]** Dispatch a **fresh-context Antigravity audit subagent** to execute the Final Regulatory & Homologation Compliance Audit against active `docs/references/{regulations,assumptions}/` and sign off Gate 7.
@@ -554,11 +554,11 @@ Run local optimization, flux-map efficiency mapping, and manufacturing tolerance
 
 ```text
 # Prompt 7.2: Antigravity - Consolidate Reusable Agent Skills (SKILL.md)
-Distill verified Stage 5-7 scripts into modular Antigravity skills under .antigravity/skills/:
-1. .antigravity/skills/gmsh-radial-pm-mesh/SKILL.md
-2. .antigravity/skills/fea-fluxmap-and-fault-sweep/SKILL.md
-3. .antigravity/skills/postproc-demag-nvh-audit/SKILL.md
-4. .antigravity/skills/cad-and-deliverables-package/SKILL.md
+Distill verified Stage 5-7 scripts into modular Antigravity skills under .agents/skills/:
+1. .agents/skills/gmsh-radial-pm-mesh/SKILL.md
+2. .agents/skills/fea-fluxmap-and-fault-sweep/SKILL.md
+3. .agents/skills/postproc-demag-nvh-audit/SKILL.md
+4. .agents/skills/cad-and-deliverables-package/SKILL.md
 Each SKILL.md must specify: Skill Name & Purpose, Trigger Conditions, Input Dependencies (including library_lock.json), Deterministic Execution Command, Output Artifacts, and Automated Quality Assertions (pytest). Update root SKILL.md index.
 ```
 

@@ -13,7 +13,9 @@ if sys.version_info < (3, 11):
 
 import argparse
 import difflib
+import hashlib
 import json
+import os
 import re
 import shlex
 import shutil
@@ -309,24 +311,19 @@ def _list_catalog(
     print(_format_catalog_listing(materials_by_id, standards_by_id, markdown=False), end="")
 
 
-def _write_project_workflow_bundle(
-    dest_root: Path,
+def _sibling_upstream_path(rel_path: str) -> str:
+    p = Path(rel_path)
+    return (p.parent / f"{p.stem}.upstream{p.suffix}").as_posix()
+
+
+def _render_project_workflow_bundle(
     materials_by_id: dict[str, dict[str, Any]],
     standards_by_id: dict[str, dict[str, Any]],
     commit_sha: str,
-) -> list[str]:
-    """Copy playbook, split individual prompt files, write catalog summary, and register Antigravity skills.
-
-    Returns the list of project-relative POSIX paths written.
-    """
-    written: list[str] = []
-    wf_dir = dest_root / "docs" / "workflow"
-    prompts_out = wf_dir / "prompts"
-    prompts_out.mkdir(parents=True, exist_ok=True)
-
-    playbook_dest = wf_dir / "EM_Design_Workflow_Master.md"
-    shutil.copy2(PLAYBOOK_DOC, playbook_dest)
-    written.append(playbook_dest.relative_to(dest_root).as_posix())
+) -> dict[str, bytes]:
+    """Render all managed workflow files into `{project_relative_posix: utf8_bytes}`."""
+    rendered: dict[str, bytes] = {}
+    rendered["docs/workflow/EM_Design_Workflow_Master.md"] = PLAYBOOK_DOC.read_bytes()
 
     prompts = _extract_upstream_prompts()
     index_lines = [
@@ -342,22 +339,19 @@ def _write_project_workflow_bundle(
     ]
     for pid, title, body in prompts:
         fname = _prompt_filename(pid, title)
-        p_dest = prompts_out / fname
-        p_dest.write_text(
+        prompt_rel = f"docs/workflow/prompts/{fname}"
+        prompt_text = (
             f"# Prompt {pid}: {title}\n\n"
             f"> Run in this project workspace. See `docs/workflow/EM_Design_Workflow_Master.md` "
             f"and `docs/DECISION_GATES.md` for stage context.\n\n"
-            f"````text\n{body}````\n",
-            encoding="utf-8",
+            f"````text\n{body}````\n"
         )
-        written.append(p_dest.relative_to(dest_root).as_posix())
+        rendered[prompt_rel] = prompt_text.encode("utf-8")
 
         skill_name = f"prompt-{pid.lower().replace('.', '-')}"
         short_desc = title.replace('"', "'")
-        skill_dir = dest_root / ".agents" / "skills" / skill_name
-        skill_dir.mkdir(parents=True, exist_ok=True)
-        skill_file = skill_dir / "SKILL.md"
-        skill_file.write_text(
+        skill_rel = f".agents/skills/{skill_name}/SKILL.md"
+        skill_text = (
             "---\n"
             f"name: {skill_name}\n"
             f'description: "Run EM-Design-Workflow Prompt {pid}: {short_desc}."\n'
@@ -365,23 +359,81 @@ def _write_project_workflow_bundle(
             f"# Prompt {pid}: {title}\n\n"
             f"Read and execute [`docs/workflow/prompts/{fname}`](../../../docs/workflow/prompts/{fname}) "
             "inside this project workspace, following all guardrails in `AGENTS.md`.\n"
-            "When done, run `python3 scripts/status.py` to confirm progress and check for blockers.\n",
-            encoding="utf-8",
+            f"When done, record completion with `python3 scripts/status.py --complete {pid}` "
+            "(optionally adding `--output <path>`) to confirm progress and check for blockers.\n"
         )
-        written.append(skill_file.relative_to(dest_root).as_posix())
+        rendered[skill_rel] = skill_text.encode("utf-8")
         index_lines.append(f"| **Prompt {pid}** | {title} | [{fname}]({fname}) | `/{skill_name}` |")
 
-    readme_dest = prompts_out / "README.md"
-    readme_dest.write_text("\n".join(index_lines) + "\n", encoding="utf-8")
-    written.append(readme_dest.relative_to(dest_root).as_posix())
+    rendered["docs/workflow/prompts/README.md"] = ("\n".join(index_lines) + "\n").encode("utf-8")
+    rendered["docs/workflow/catalog_summary.md"] = _format_catalog_listing(
+        materials_by_id, standards_by_id, markdown=True, commit_sha=commit_sha
+    ).encode("utf-8")
+    return rendered
 
-    catalog_dest = wf_dir / "catalog_summary.md"
-    catalog_dest.write_text(
-        _format_catalog_listing(materials_by_id, standards_by_id, markdown=True, commit_sha=commit_sha),
-        encoding="utf-8",
-    )
-    written.append(catalog_dest.relative_to(dest_root).as_posix())
+
+def _write_project_workflow_bundle(
+    dest_root: Path,
+    materials_by_id: dict[str, dict[str, Any]],
+    standards_by_id: dict[str, dict[str, Any]],
+    commit_sha: str,
+) -> list[str]:
+    """Copy playbook, split individual prompt files, write catalog summary, and register Antigravity skills.
+
+    Also seeds `docs/workflow/progress.yaml` when absent. Returns project-relative POSIX paths written.
+    """
+    rendered = _render_project_workflow_bundle(materials_by_id, standards_by_id, commit_sha)
+    written: list[str] = []
+    for rel, data in sorted(rendered.items()):
+        dest = dest_root / rel
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(data)
+        written.append(rel)
+
+    progress_path = dest_root / "docs" / "workflow" / "progress.yaml"
+    if not progress_path.exists():
+        progress_path.parent.mkdir(parents=True, exist_ok=True)
+        progress_path.write_text(
+            "# Recorded prompt completions for scripts/status.py (do not overwrite on --refresh-workflow).\n"
+            "# Managed via: python3 scripts/status.py --complete <prompt_id> [--output <path>]\n"
+            "[]\n",
+            encoding="utf-8",
+        )
     return written
+
+
+def _plan_workflow_refresh(
+    resolved_target: Path,
+    old_scaffold_files: list[dict[str, Any]],
+    rendered: dict[str, bytes],
+    *,
+    force: bool,
+) -> list[tuple[str, str, bytes]]:
+    """Classify each rendered workflow file as create/unchanged/update/overwrite/conflict_skip."""
+    sf_by_path = {
+        e["target_path"]: str(e.get("sha256", ""))
+        for e in old_scaffold_files
+        if isinstance(e, dict) and e.get("target_path")
+    }
+    plan: list[tuple[str, str, bytes]] = []
+    for rel, new_bytes in sorted(rendered.items()):
+        dest = resolved_target / rel
+        if not dest.is_file():
+            plan.append(("create", rel, new_bytes))
+            continue
+        disk_sha = _sha256_file(dest)
+        new_sha = hashlib.sha256(new_bytes).hexdigest()
+        if disk_sha == new_sha:
+            plan.append(("unchanged", rel, new_bytes))
+            continue
+        recorded_sha = sf_by_path.get(rel)
+        if recorded_sha and disk_sha == recorded_sha:
+            plan.append(("update", rel, new_bytes))
+        elif force:
+            plan.append(("overwrite", rel, new_bytes))
+        else:
+            plan.append(("conflict_skip", rel, new_bytes))
+    return plan
 
 
 def _validate_target_path(target: Path, *, force: bool) -> None:
@@ -510,7 +562,12 @@ def _format_unknown_ids_error(label: str, unknown_ids: list[str], valid_ids: lis
         matches = difflib.get_close_matches(bad, valid_ids, n=3, cutoff=0.4)
         if matches:
             lines.append(f"  Did you mean for '{bad}': {', '.join(matches)}?")
-    lines.append("Run `python3 scripts/init_project.py --list-catalog` to browse valid IDs.")
+    hint_cmd = (
+        "python3 scripts/lock_materials.py list"
+        if os.environ.get("EM_LOCK_MATERIALS_CALLER") == "1"
+        else "python3 scripts/init_project.py --list-catalog"
+    )
+    lines.append(f"Run `{hint_cmd}` to browse valid IDs.")
     return "\n".join(lines)
 
 
@@ -899,7 +956,7 @@ def bootstrap_project(
 
         # Ensure standard downstream directories exist even if empty in a fresh clone
         ensure_reference_subdirs(staging)
-        for rel_dir in ("data/materials", "config", ".antigravity/skills"):
+        for rel_dir in ("data/materials", "config", ".agents/skills"):
             (staging / rel_dir).mkdir(parents=True, exist_ok=True)
 
         # Copy JSON schema, Baseline template, Mission Brief, Deliverables Report template & Decision Gates checklist
@@ -1036,6 +1093,7 @@ def update_project_materials(
     prune_removed: bool = True,
     dry_run: bool = False,
     refresh_workflow: bool = False,
+    force_refresh: bool = False,
 ) -> dict[str, Any]:
     """Sync locked materials/standards and library_lock.json in an existing project repo.
 
@@ -1085,6 +1143,16 @@ def update_project_materials(
         Path(rel).name: rel for rel in new_targets if rel.lower().endswith(".pdf")
     }
 
+    wf_plan: list[tuple[str, str, bytes]] = []
+    if refresh_workflow:
+        rendered_wf = _render_project_workflow_bundle(materials_by_id, standards_by_id, commit_sha)
+        wf_plan = _plan_workflow_refresh(
+            resolved_target,
+            list(old_lock.get("scaffold_files", [])),
+            rendered_wf,
+            force=force_refresh,
+        )
+
     if dry_run:
         print(f"[DRY RUN] Would update materials for '{old_lock.get('project_name')}' at {resolved_target}")
         print(f"  Upstream SHA : {commit_sha}")
@@ -1092,8 +1160,14 @@ def update_project_materials(
             print(f"  Remove mat   : {removed_mid}")
         for removed_sid in removed_standards:
             print(f"  Remove std   : {removed_sid}")
-        for _, dest_rel, origin in copy_plan:
-            verb = "Update" if dest_rel in old_targets else "Copy"
+        for src_path, dest_rel, origin in copy_plan:
+            dest_abs = resolved_target / dest_rel
+            if dest_abs.is_file() and _sha256_file(src_path) == _sha256_file(dest_abs):
+                verb = "Unchanged"
+            elif dest_rel in old_targets or dest_abs.is_file():
+                verb = "Update"
+            else:
+                verb = "Copy"
             print(f"  {verb:12s} : {dest_rel} ({origin})")
         for rec in link_only_pdfs:
             print(f"  Link-only    : {rec['target_path']} ({rec['origin']}, access={rec.get('access')})")
@@ -1128,7 +1202,18 @@ def update_project_materials(
             else:
                 print(f"  Prune        : {rel}")
         if refresh_workflow:
-            print("  Refresh      : docs/workflow/ & .agents/skills/prompt-*/SKILL.md")
+            unchanged_count = sum(1 for action, _, _ in wf_plan if action == "unchanged")
+            for action, rel, _ in wf_plan:
+                if action == "conflict_skip":
+                    sib = _sibling_upstream_path(rel)
+                    print(f"  Modified (skip -> {sib}): {rel}")
+                elif action == "overwrite":
+                    print(f"  Overwrite (--force): {rel}")
+                elif action == "update":
+                    print(f"  Update wf    : {rel}")
+                elif action == "create":
+                    print(f"  Create wf    : {rel}")
+            print(f"  Workflow     : {len(wf_plan) - unchanged_count} changed/conflicted, {unchanged_count} unchanged")
         return {
             "dry_run": True,
             "project_name": old_lock.get("project_name"),
@@ -1238,25 +1323,41 @@ def update_project_materials(
 
     scaffold_files_list = list(old_lock.get("scaffold_files", []))
     if refresh_workflow:
-        refreshed_paths = _write_project_workflow_bundle(
-            resolved_target, materials_by_id, standards_by_id, commit_sha
-        )
         sf_by_path = {
             e["target_path"]: dict(e)
             for e in scaffold_files_list
             if isinstance(e, dict) and e.get("target_path")
         }
-        for rel in refreshed_paths:
-            abs_p = resolved_target / rel
-            if abs_p.is_file():
-                sf_by_path[rel] = {
-                    "target_path": rel,
-                    "bytes": abs_p.stat().st_size,
-                    "sha256": _sha256_file(abs_p),
-                }
+        updated_wf_count = 0
+        skipped_wf_count = 0
+        for action, rel, new_bytes in wf_plan:
+            dest = resolved_target / rel
+            if action == "unchanged":
+                continue
+            if action == "conflict_skip":
+                sib_rel = _sibling_upstream_path(rel)
+                sib_dest = resolved_target / sib_rel
+                sib_dest.parent.mkdir(parents=True, exist_ok=True)
+                sib_dest.write_bytes(new_bytes)
+                skipped_wf_count += 1
+                print(
+                    f"Locally modified workflow file skipped: {rel} "
+                    f"(wrote upstream copy to {sib_rel}; pass --force with --refresh-workflow to overwrite).",
+                    file=sys.stderr,
+                )
+                continue
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(new_bytes)
+            sf_by_path[rel] = {
+                "target_path": rel,
+                "bytes": len(new_bytes),
+                "sha256": hashlib.sha256(new_bytes).hexdigest(),
+            }
+            updated_wf_count += 1
         scaffold_files_list = [sf_by_path[k] for k in sorted(sf_by_path)]
         print(
-            f"Refreshed docs/workflow/ & Antigravity prompt skills ({len(refreshed_paths)} files).",
+            f"Refreshed docs/workflow/ & Antigravity prompt skills: "
+            f"{updated_wf_count} updated, {skipped_wf_count} locally modified skipped.",
             file=sys.stderr,
         )
 
@@ -1382,8 +1483,10 @@ def main(argv: list[str] | None = None) -> int:
     if args.update_materials:
         if not args.target:
             parser.error("--target is required with --update-materials.")
-        if args.force:
-            parser.error("--force cannot be combined with --update-materials.")
+        if args.force and not args.refresh_workflow:
+            parser.error(
+                "--force cannot be combined with --update-materials unless --refresh-workflow is also set."
+            )
         if args.init_git:
             parser.error("--init-git cannot be combined with --update-materials.")
         if args.create_venv:
@@ -1411,6 +1514,7 @@ def main(argv: list[str] | None = None) -> int:
                 prune_removed=not args.no_prune,
                 dry_run=args.dry_run,
                 refresh_workflow=args.refresh_workflow,
+                force_refresh=args.force,
             )
         except Exception as exc:
             print(f"Error: {exc}", file=sys.stderr)

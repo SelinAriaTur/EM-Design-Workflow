@@ -1,4 +1,4 @@
-"""Validate config/design_requirements.json and print all issues by JSON path."""
+"""Validate config/design_requirements.json and print deduplicated issues by JSON path."""
 
 from __future__ import annotations
 
@@ -12,6 +12,7 @@ if sys.version_info < (3, 11):
     raise SystemExit(1)
 
 import argparse
+import difflib
 import json
 from pathlib import Path
 from typing import Any
@@ -22,7 +23,11 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from pydantic import ValidationError  # noqa: E402
 
-from src.config_loader import DesignRequirements, check_config_plausibility  # noqa: E402
+from src.config_loader import (  # noqa: E402
+    DesignRequirements,
+    check_config_plausibility,
+    check_example_similarity,
+)
 
 
 def _format_json_path(parts: Any) -> str:
@@ -37,13 +42,63 @@ def _format_json_path(parts: Any) -> str:
     return out
 
 
+def _schema_properties_at(schema: dict[str, Any] | None, parent_parts: tuple[Any, ...]) -> list[str]:
+    """Return valid object property names at `parent_parts` inside the JSON Schema."""
+    if not isinstance(schema, dict):
+        return []
+    node: Any = schema
+    for part in parent_parts:
+        if not isinstance(node, dict):
+            return []
+        if isinstance(part, int):
+            node = node.get("items")
+        else:
+            props = node.get("properties")
+            if isinstance(props, dict) and part in props:
+                node = props[part]
+            else:
+                return []
+    if isinstance(node, dict) and isinstance(node.get("properties"), dict):
+        return sorted(str(k) for k in node["properties"])
+    return []
+
+
+def _pydantic_fields_at(parent_parts: tuple[Any, ...]) -> list[str]:
+    """Fallback lookup of valid field names from Pydantic models when schema is absent."""
+    import typing
+
+    from pydantic import BaseModel
+
+    model: Any = DesignRequirements
+    for part in parent_parts:
+        if isinstance(part, int):
+            args = typing.get_args(model)
+            model = args[0] if args else None
+            continue
+        if not (isinstance(model, type) and issubclass(model, BaseModel)):
+            return []
+        field = model.model_fields.get(str(part))
+        if field is None:
+            return []
+        ann = field.annotation
+        args = [a for a in typing.get_args(ann) if a is not type(None)]
+        model = args[0] if len(args) == 1 else (ann if isinstance(ann, type) else None)
+        if typing.get_origin(model) is list:
+            inner = typing.get_args(model)
+            model = inner[0] if inner else None
+    if isinstance(model, type) and issubclass(model, BaseModel):
+        return sorted(model.model_fields.keys())
+    return []
+
+
 def validate_config_file(
     config_path: Path,
     *,
     schema_path: Path | None = None,
+    example_path: Path | None = None,
     allow_draft: bool = False,
 ) -> tuple[list[str], list[str]]:
-    """Return `(errors, warnings)` formatted by JSON path without raw tracebacks."""
+    """Return deduplicated `(errors, warnings)` formatted by JSON path without raw tracebacks."""
     errors: list[str] = []
     warnings_list: list[str] = []
 
@@ -55,7 +110,37 @@ def validate_config_file(
     except json.JSONDecodeError as exc:
         return [f"{config_path}: invalid JSON at line {exc.lineno} col {exc.colno}: {exc.msg}"], warnings_list
 
+    schema_obj: dict[str, Any] | None = None
     if schema_path is not None and schema_path.is_file():
+        try:
+            schema_obj = json.loads(schema_path.read_text(encoding="utf-8"))
+        except Exception as exc:
+            errors.append(f"schema: failed to load schema {schema_path}: {exc}")
+
+    # 1. Run Pydantic validation FIRST so we get precise leaf paths and extra_forbidden suggestions.
+    reported_paths: set[str] = set()
+    reported_extra_parents: set[str] = set()
+    cfg: DesignRequirements | None = None
+    try:
+        cfg = DesignRequirements.model_validate(raw)
+    except ValidationError as exc:
+        for err in exc.errors():
+            loc = tuple(err.get("loc", ()))
+            path = _format_json_path(loc)
+            msg = err.get("msg", "validation error")
+            if err.get("type") == "extra_forbidden" and loc:
+                parent_parts = loc[:-1]
+                bad_key = str(loc[-1])
+                reported_extra_parents.add(_format_json_path(parent_parts))
+                valid_keys = _schema_properties_at(schema_obj, parent_parts) or _pydantic_fields_at(parent_parts)
+                matches = difflib.get_close_matches(bad_key, valid_keys, n=3, cutoff=0.5)
+                if matches:
+                    msg = f"{msg} (did you mean: {', '.join(matches)}?)"
+            errors.append(f"{path}: {msg}")
+            reported_paths.add(path)
+
+    # 2. Run jsonschema Draft 2020-12 check, skipping paths already reported by Pydantic.
+    if schema_obj is not None:
         try:
             import jsonschema  # type: ignore[import-untyped]
         except ImportError:
@@ -64,30 +149,37 @@ def validate_config_file(
             )
         else:
             try:
-                schema = json.loads(schema_path.read_text(encoding="utf-8"))
-                validator = jsonschema.Draft202012Validator(schema)
+                validator = jsonschema.Draft202012Validator(schema_obj)
                 for err in sorted(validator.iter_errors(raw), key=lambda e: list(e.absolute_path)):
                     path = _format_json_path(list(err.absolute_path))
+                    if err.validator == "additionalProperties" and path in reported_extra_parents:
+                        continue
+                    if path in reported_paths:
+                        continue
                     errors.append(f"{path}: {err.message}")
+                    reported_paths.add(path)
             except Exception as exc:
-                errors.append(f"schema: failed to load/validate schema {schema_path}: {exc}")
+                errors.append(f"schema: failed to validate schema {schema_path}: {exc}")
 
-    cfg: DesignRequirements | None = None
-    try:
-        cfg = DesignRequirements.model_validate(raw)
-    except ValidationError as exc:
-        for err in exc.errors():
-            path = _format_json_path(err.get("loc", ()))
-            msg = err.get("msg", "validation error")
-            if msg not in "\n".join(errors) or path not in "\n".join(errors):
-                errors.append(f"{path}: {msg}")
-
+    # 3. Gate 3 status, example-similarity, and SI plausibility checks.
     if cfg is not None:
         if not allow_draft and cfg.project_metadata.status not in ("FROZEN_BASE", "DESIGN_FREEZE"):
             errors.append(
                 f"project_metadata.status: expected 'FROZEN_BASE' or 'DESIGN_FREEZE' for Gate 3, "
                 f"got {cfg.project_metadata.status!r}."
             )
+        if example_path is not None and example_path.is_file():
+            try:
+                same_file = config_path.resolve() == example_path.resolve()
+            except OSError:
+                same_file = False
+            if not allow_draft and not same_file and isinstance(raw, dict):
+                _, _, sim_msg, sim_blocker = check_example_similarity(raw, example_path)
+                if sim_msg:
+                    if sim_blocker:
+                        errors.append(f"project_metadata: {sim_msg}")
+                    else:
+                        warnings_list.append(sim_msg)
         warnings_list.extend(check_config_plausibility(cfg))
 
     return errors, warnings_list
@@ -95,7 +187,7 @@ def validate_config_file(
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Validate design_requirements.json and report errors/warnings by JSON path."
+        description="Validate design_requirements.json and report deduplicated errors/warnings by JSON path."
     )
     parser.add_argument(
         "config",
@@ -111,15 +203,22 @@ def main(argv: list[str] | None = None) -> int:
         help="Path to design_requirements.schema.json.",
     )
     parser.add_argument(
+        "--example",
+        type=Path,
+        default=PROJECT_ROOT / "config" / "design_requirements.example.json",
+        help="Path to design_requirements.example.json for similarity checking.",
+    )
+    parser.add_argument(
         "--allow-draft",
         action="store_true",
-        help="Allow non-frozen status ('EXAMPLE' or 'DRAFT') during authoring.",
+        help="Allow non-frozen status ('EXAMPLE' or 'DRAFT') and skip example-similarity blocking during authoring.",
     )
     args = parser.parse_args(argv)
 
     errors, warnings_list = validate_config_file(
         args.config,
         schema_path=args.schema,
+        example_path=args.example,
         allow_draft=args.allow_draft,
     )
 

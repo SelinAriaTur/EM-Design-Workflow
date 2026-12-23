@@ -157,6 +157,8 @@ def test_library_lock_if_present() -> None:
 def test_project_config_loads_cleanly() -> None:
     if not PROJECT_CFG.is_file():
         pytest.skip("config/design_requirements.json not written yet (required at Gate 3)")
+    from src.config_loader import check_example_similarity
+
     cfg = load_design_requirements(PROJECT_CFG)
     assert cfg.project_metadata.schema_version == "2.3"
     assert cfg.project_metadata.status in ("FROZEN_BASE", "DESIGN_FREEZE"), (
@@ -164,6 +166,9 @@ def test_project_config_loads_cleanly() -> None:
         f"got {cfg.project_metadata.status!r}. Copying design_requirements.example.json unchanged "
         "or leaving 'DRAFT' does not pass Gate 3."
     )
+    raw = json.loads(PROJECT_CFG.read_text(encoding="utf-8"))
+    _, _, sim_msg, sim_blocker = check_example_similarity(raw, EXAMPLE_CFG)
+    assert not sim_blocker, sim_msg
 
 
 def test_project_config_matches_json_schema() -> None:

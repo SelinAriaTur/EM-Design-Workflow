@@ -8,7 +8,7 @@
 # Prompt 1.1: Antigravity - Mission & Boundary Discovery
 Act as a principal electric powertrain engineer supporting an experienced machine-design peer. We are initiating the specification of a radial-flux permanent magnet synchronous machine (PMSM). Skip textbook explanations and focus strictly on project-specific discovery for the mission defined in docs/mission_brief.md.
 
-Read docs/mission_brief.md first. If docs/mission_brief.md is missing or still contains unfilled <...> / ___ placeholders, pause and ask the user to fill in those mission details before running web discovery.
+Read docs/mission_brief.md first. If docs/mission_brief.md is missing or still contains unfilled <...> / ___ placeholders on required (non-optional) fields, pause and ask the user to fill in those mission details before running web discovery (ignore lines marked Optional).
 
 Use live web search to deliver three concise, actionable outputs:
 1. Primary Standards & Regulatory PDF Acquisition List (for Stage 1 Step 3 collection into docs/references/inbox/):

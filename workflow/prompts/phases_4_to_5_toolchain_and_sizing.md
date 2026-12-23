@@ -27,7 +27,7 @@ STOP HERE and await explicit human approval before taking any write actions.
 # Prompt 4.2: Antigravity - Setup Plan Approval & Step B Execution
 Setup Plan Approved. Proceed with Step B Execution:
 1. Initialize/sync the local Python environment (uv/venv) with all approved dependencies (including extras: fea, opt, cad, report) and verify library_lock.json integrity against data/materials/ and docs/references/.
-2. Verify and tailor the bootstrapped repository directory layout: config/, docs/references/, data/materials/, src/ (config_loader.py, config_adapters.py, materials/, sizing/, thermal/, mechanics/, fea/, cad/, postproc/), tests/, and .antigravity/.
+2. Verify and tailor the bootstrapped repository directory layout: config/, docs/references/, data/materials/, src/ (config_loader.py, config_adapters.py, materials/, sizing/, thermal/, mechanics/, fea/, cad/, postproc/), tests/, and .agents/skills/.
 3. Verify/tailor AGENTS.md enforcing strict SI units, dynamic config loading via src/config_loader.py, zero fabricated material curves, active corpus hygiene (docs/references/{regulations,datasheets,assumptions}/, ignoring rejected/) with file+page citations, local-files-only execution during Stages 4-7, and mandatory physical assertion unit tests.
 4. Verify/tailor starter SKILL.md defining Gmsh 2D meshing, nonlinear GetDP/ElmerFEM execution, dynamic SC ODE solving, demagnetization/NVH post-processing, and CAD/deliverables export.
 5. Run baseline pytest checks and explicitly execute the shipped Gate 4 smoke suite: pytest tests/test_fea_smoke.py (backed by src/fea/toolchain_smoke.py: native Gmsh + nonlinear GetDP MovingBand2D smoke solve and pymoo NSGA-II smoke check); do NOT write a redundant throwaway smoke script.

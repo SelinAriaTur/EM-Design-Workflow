@@ -38,6 +38,7 @@ import json
 import re
 import shlex
 import shutil
+import ssl
 import subprocess
 import urllib.error
 import urllib.request
@@ -145,13 +146,30 @@ def _extract_pdf_title(pdf_path: Path, max_bytes: int = 4 * 1024 * 1024) -> str 
     return cleaned
 
 
+def _build_ssl_context() -> ssl.SSLContext:
+    """Use `certifi`'s CA bundle when installed; otherwise fall back to system default."""
+    try:
+        import certifi  # type: ignore[import-not-found]
+    except ImportError:
+        return ssl.create_default_context()
+    return ssl.create_default_context(cafile=certifi.where())
+
+
+def _is_ssl_cert_error(exc: BaseException) -> bool:
+    return (
+        isinstance(exc, ssl.SSLCertVerificationError)
+        or isinstance(getattr(exc, "reason", None), ssl.SSLCertVerificationError)
+        or "CERTIFICATE_VERIFY_FAILED" in str(exc)
+    )
+
+
 def _download_url(url: str, dest: Path, timeout_s: float = 30.0) -> None:
     """Download an HTTPS URL to `dest` via stdlib urllib (never allows non-HTTPS)."""
     if not url.startswith("https://"):
         raise ValueError(f"Refusing non-HTTPS download URL: {url!r}")
     dest.parent.mkdir(parents=True, exist_ok=True)
     req = urllib.request.Request(url, headers={"User-Agent": "EM-Design-Workflow/2.3"})
-    with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+    with urllib.request.urlopen(req, timeout=timeout_s, context=_build_ssl_context()) as resp:
         with dest.open("wb") as out:
             shutil.copyfileobj(resp, out)
 
@@ -237,6 +255,8 @@ def _run_references_test(project_root: Path) -> int:
     test_file = project_root / "tests" / "test_references_links.py"
     if not test_file.is_file():
         return 0
+    sys.stdout.flush()
+    sys.stderr.flush()
     proc = subprocess.run(
         [sys.executable, "-m", "pytest", "tests/test_references_links.py", "-q"],
         cwd=project_root,
@@ -418,10 +438,20 @@ def _handle_fetch(
         inbox_dest = inbox_dir / Path(target_rel).name
         try:
             _download_url(url, inbox_dest)
-        except (urllib.error.URLError, OSError, ValueError) as exc:
+        except (urllib.error.URLError, ssl.SSLError, OSError, ValueError) as exc:
             if inbox_dest.exists() and inbox_dest.stat().st_size == 0:
                 inbox_dest.unlink(missing_ok=True)
-            print(f"Error downloading {url} for {target_rel}: {exc}", file=sys.stderr)
+            if _is_ssl_cert_error(exc):
+                print(
+                    f"Error downloading {url} for {target_rel}: SSL certificate verification failed ({exc}). "
+                    'Hint: on python.org macOS builds run "Install Certificates.command" '
+                    "(or install certifi), or download the PDF in a browser into "
+                    "docs/references/inbox/ and run `python3 scripts/ingest_references.py` "
+                    "(SHA-256 matching files it automatically).",
+                    file=sys.stderr,
+                )
+            else:
+                print(f"Error downloading {url} for {target_rel}: {exc}", file=sys.stderr)
             failed_count += 1
             continue
 
@@ -471,13 +501,16 @@ def _handle_fetch(
 
     if filed_count > 0:
         write_references_manifest(manifest_path, by_path, header=header)
-        test_rc = _run_references_test(project_root)
-        if test_rc != 0:
-            return test_rc
 
     if filed_count == 0 and failed_count == 0 and skipped_count == 0:
         print("All link_only_pdfs are already present locally.")
+    print(f"Fetch summary: {filed_count} fetched, {failed_count} failed, {skipped_count} manual.")
     _print_pending_inbox(project_root)
+
+    if filed_count > 0:
+        test_rc = _run_references_test(project_root)
+        if test_rc != 0:
+            return test_rc
     return 1 if failed_count > 0 else 0
 
 
@@ -751,12 +784,10 @@ def main(argv: list[str] | None = None) -> int:
                     or prev_entry.get("access")
                     or "unknown"
                 )
-                checked_on = (upstream_rec or {}).get("url_checked_on")
-                matched_retrieved = (
-                    str(checked_on)
-                    if checked_on is not None
-                    else (prev_entry.get("retrieved_on") or _file_mtime_date_iso(src_pdf))
-                )
+                # H7: retrieved_on is always the local file's mtime date (url_checked_on stays upstream/--fetch only).
+                matched_retrieved = prev_entry.get("retrieved_on") or _file_mtime_date_iso(src_pdf)
+                if prev_entry.get("sha256") != actual_sha:
+                    matched_retrieved = _file_mtime_date_iso(src_pdf)
                 matched_revision = (upstream_rec or {}).get("note") or prev_entry.get("revision")
 
                 manifest_entry = {
@@ -920,9 +951,9 @@ def main(argv: list[str] | None = None) -> int:
                         ),
                         file=sys.stderr,
                     )
+            _print_pending_inbox(project_root)
             if planned_moves:
                 _run_references_test(project_root)
-            _print_pending_inbox(project_root)
             return 1
     except (FileNotFoundError, ValueError, yaml.YAMLError) as exc:
         print(f"Error: {exc}", file=sys.stderr)

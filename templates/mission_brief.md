@@ -8,4 +8,4 @@ Replace every `<...>` placeholder with project-specific values or write `TBD —
 - **DC-Bus Voltage & Inverter Class:** `<e.g., ___ V nominal (___ V low-SOC sag .. ___ V max), SiC / IGBT, target f_sw ___ kHz>`
 - **Regulatory Body / Governing Sector:** `<e.g., UNECE/ISO/IEC traction, motorsport technical regs, DO-160/aerospace, industrial>`
 - **Known Packaging, Ambient & Cooling Constraints:** `<e.g., max OD ___ mm, max length ___ mm, mass cap ___ kg, t_ambient_min ___ degC, altitude ___ m, coolant ___>`
-- **Optional Notes / Special Constraints:** `<e.g., banned materials, phase-count preference, NVH or envelope restrictions>`
+- **Optional Notes / Special Constraints:** none *(optional — e.g., banned materials, phase-count preference, NVH or envelope restrictions)*

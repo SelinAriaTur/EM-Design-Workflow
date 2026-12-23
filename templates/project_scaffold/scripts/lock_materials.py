@@ -18,6 +18,7 @@ if sys.version_info < (3, 11):
 import argparse
 import difflib
 import json
+import os
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -86,6 +87,12 @@ def _build_common_parser(*, suppress_defaults: bool = False) -> argparse.Argumen
         default=d_false,
         help="Explicitly refresh docs/workflow/ and .agents/skills/prompt-*/ from upstream.",
     )
+    common.add_argument(
+        "--force",
+        action="store_true",
+        default=d_false,
+        help="With --refresh-workflow, overwrite locally modified workflow files instead of writing *.upstream.* copies.",
+    )
     return common
 
 
@@ -98,10 +105,13 @@ def _append_common_flags(cmd: list[str], args: argparse.Namespace) -> None:
         cmd.append("--allow-dirty")
     if args.refresh_workflow:
         cmd.append("--refresh-workflow")
+    if args.force:
+        cmd.append("--force")
 
 
 def _run_upstream(cmd: list[str], cwd: Path) -> int:
-    proc = subprocess.run(cmd, cwd=cwd, check=False)
+    env = {**os.environ, "EM_LOCK_MATERIALS_CALLER": "1"}
+    proc = subprocess.run(cmd, cwd=cwd, env=env, check=False)
     return proc.returncode
 
 

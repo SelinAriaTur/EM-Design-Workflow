@@ -28,8 +28,8 @@ Deterministic operational workflows for this radial-flux PM electric machine des
 - `docs/references/references_links.yaml` — Git-tracked provenance manifest recording `path`, `title`, `issuer`, `url`, `access`, `retrieved_on`, `revision`, and `sha256` for every PDF under `docs/references/`. Put any new PDF in `docs/references/inbox/` and run `python3 scripts/ingest_references.py`; use `--reject` to retire one.
 - **Independent Audits (Prompts 5.3 & 7.4):** Run Stage 5 physics Go/No-Go and Stage 7 final regulatory compliance audits in a **fresh-context review subagent** (no implementation chat history), reading strictly from active files in `docs/references/`, `config/`, `docs/Baseline_Requirements_Master.md`, and stage outputs.
 
-## Modular Skills (Populated in Stage 7 under `.antigravity/skills/`)
-1. `gmsh-radial-pm-mesh` — Parameterized 2D Gmsh geometry & quality verification (`.antigravity/skills/gmsh-radial-pm-mesh/SKILL.md`).
-2. `fea-fluxmap-and-fault-sweep` — Nonlinear 2D FEA `(i_d_pk, i_q_pk)` flux-linkage LUT + dynamic transient SC ODE (`T_sc_pk`) execution (`.antigravity/skills/fea-fluxmap-and-fault-sweep/SKILL.md`).
-3. `postproc-demag-nvh-audit` — Element-level corner demagnetization, build-factor iron loss, and 2D radial-pressure NVH FFT post-processing (`.antigravity/skills/postproc-demag-nvh-audit/SKILL.md`).
-4. `cad-and-deliverables-package` — Parametric STEP AP214 & 2D DXF generation, BOM weight-range rollup, recommendations, and consolidated Design Report export (`.antigravity/skills/cad-and-deliverables-package/SKILL.md`).
+## Modular Skills (Populated in Stage 7 under `.agents/skills/`)
+1. `gmsh-radial-pm-mesh` — Parameterized 2D Gmsh geometry & quality verification (`.agents/skills/gmsh-radial-pm-mesh/SKILL.md`).
+2. `fea-fluxmap-and-fault-sweep` — Nonlinear 2D FEA `(i_d_pk, i_q_pk)` flux-linkage LUT + dynamic transient SC ODE (`T_sc_pk`) execution (`.agents/skills/fea-fluxmap-and-fault-sweep/SKILL.md`).
+3. `postproc-demag-nvh-audit` — Element-level corner demagnetization, build-factor iron loss, and 2D radial-pressure NVH FFT post-processing (`.agents/skills/postproc-demag-nvh-audit/SKILL.md`).
+4. `cad-and-deliverables-package` — Parametric STEP AP214 & 2D DXF generation, BOM weight-range rollup, recommendations, and consolidated Design Report export (`.agents/skills/cad-and-deliverables-package/SKILL.md`).

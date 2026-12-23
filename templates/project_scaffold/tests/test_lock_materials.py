@@ -67,10 +67,12 @@ def test_lock_materials_list_add_remove_set_delegation(
     assert lm.main(["--project-root", str(proj), "--upstream", str(upstream), "set", "--all"]) == 0
     assert "--all-materials" in captured[-1][0]
 
-    # set explicit IDs
-    assert lm.main(["--project-root", str(proj), "--upstream", str(upstream), "set", "toray_t1000g"]) == 0
+    # set explicit IDs + --refresh-workflow --force forwarding (H3)
+    assert lm.main(["--project-root", str(proj), "--upstream", str(upstream), "set", "toray_t1000g", "--refresh-workflow", "--force"]) == 0
     cmd_set = captured[-1][0]
     assert cmd_set[cmd_set.index("--materials") + 1] == "toray_t1000g"
+    assert "--refresh-workflow" in cmd_set
+    assert "--force" in cmd_set
 
 
 def test_lock_materials_remove_unknown_suggests_close_match(

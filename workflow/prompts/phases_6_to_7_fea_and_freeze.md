@@ -77,11 +77,11 @@ Run local optimization, flux-map efficiency mapping, and manufacturing tolerance
 
 ```text
 # Prompt 7.2: Antigravity - Consolidate Reusable Agent Skills (SKILL.md)
-Distill verified Stage 5-7 scripts into modular Antigravity skills under .antigravity/skills/:
-1. .antigravity/skills/gmsh-radial-pm-mesh/SKILL.md
-2. .antigravity/skills/fea-fluxmap-and-fault-sweep/SKILL.md
-3. .antigravity/skills/postproc-demag-nvh-audit/SKILL.md
-4. .antigravity/skills/cad-and-deliverables-package/SKILL.md
+Distill verified Stage 5-7 scripts into modular Antigravity skills under .agents/skills/:
+1. .agents/skills/gmsh-radial-pm-mesh/SKILL.md
+2. .agents/skills/fea-fluxmap-and-fault-sweep/SKILL.md
+3. .agents/skills/postproc-demag-nvh-audit/SKILL.md
+4. .agents/skills/cad-and-deliverables-package/SKILL.md
 Each SKILL.md must specify: Skill Name & Purpose, Trigger Conditions, Input Dependencies (including library_lock.json), Deterministic Execution Command, Output Artifacts, and Automated Quality Assertions (pytest). Update root SKILL.md index.
 ```
 
