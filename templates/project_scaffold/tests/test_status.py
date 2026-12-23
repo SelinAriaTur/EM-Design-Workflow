@@ -424,3 +424,29 @@ def test_walk_all_22_prompts_exactly_once_in_order(
     assert final_rep["suggested_gate"] == 7
     assert "all 22 prompts completed" in st.format_status(final_rep)
     assert seen == expected_order
+
+
+def test_assume_fea_tools_env_var_stubs_tool_detection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """K1: EMDW_ASSUME_FEA_TOOLS=1 stubs tool availability without fabricating a passing smoke test."""
+    proj = _seed_project(tmp_path, "k1_smoke_stub")
+    monkeypatch.setattr(st.importlib.util, "find_spec", lambda _name: None)
+    monkeypatch.setattr(st.shutil, "which", lambda _name: None)
+    monkeypatch.delenv("EMDW_ASSUME_FEA_TOOLS", raising=False)
+
+    res_absent = st._check_smoke_status(proj, run_smoke=False)
+    assert res_absent["fea_tools_available"] is False
+    assert res_absent["status"] == "not_run"
+
+    monkeypatch.setenv("EMDW_ASSUME_FEA_TOOLS", "1")
+    res_stubbed = st._check_smoke_status(proj, run_smoke=False)
+    assert res_stubbed["fea_tools_available"] is True
+    assert res_stubbed["status"] == "not_run"
+
+    marker = proj / "docs" / "workflow" / "smoke_status.json"
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.write_text(json.dumps({"passed": True, "status": "passed"}), encoding="utf-8")
+    res_passed = st._check_smoke_status(proj, run_smoke=False)
+    assert res_passed["fea_tools_available"] is True
+    assert res_passed["status"] == "passed"

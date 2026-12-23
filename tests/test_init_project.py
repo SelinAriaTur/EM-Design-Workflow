@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -2351,7 +2353,65 @@ def test_workflow_bundle_mission_brief_skills_and_refresh_flag(tmp_path: Path) -
     assert upd_silent.returncode == 0, upd_silent.stderr
     assert p12.read_text(encoding="utf-8") == "# local customization\n"
 
-    # J4: --refresh-workflow without --force preserves local edit and writes under docs/workflow/_upstream/
+    # K2: --refresh-workflow with local edit and UNCHANGED upstream keeps local silently (no copy, no warning)
+    for _ in range(2):
+        upd_keep_dry = subprocess.run(
+            [
+                sys.executable,
+                str(INIT_SCRIPT),
+                "--target",
+                str(target),
+                "--update-materials",
+                "--refresh-workflow",
+                "--dry-run",
+                "--allow-dirty",
+            ],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert upd_keep_dry.returncode == 0, upd_keep_dry.stderr
+        assert "Modified (skip ->" not in upd_keep_dry.stdout
+        assert "locally tailored (upstream unchanged)" in upd_keep_dry.stdout
+
+        upd_keep = subprocess.run(
+            [
+                sys.executable,
+                str(INIT_SCRIPT),
+                "--target",
+                str(target),
+                "--update-materials",
+                "--refresh-workflow",
+                "--allow-dirty",
+            ],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert upd_keep.returncode == 0, upd_keep.stderr
+        assert "Locally modified workflow file skipped" not in upd_keep.stderr
+        assert p12.read_text(encoding="utf-8") == "# local customization\n"
+        assert not (target / "docs" / "workflow" / "_upstream").exists()
+
+    st_clean = subprocess.run(
+        [sys.executable, "scripts/status.py"],
+        cwd=target,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert "upstream prompt update" not in st_clean.stdout
+
+    # J4 + K2: Simulate a true 3-way conflict (local != base and upstream != base)
+    lock_path = target / "library_lock.json"
+    lock_mut = json.loads(lock_path.read_text(encoding="utf-8"))
+    for entry in lock_mut["scaffold_files"]:
+        if entry["target_path"] == "docs/workflow/prompts/1.2_compliance_matrix.md":
+            entry["sha256"] = "0" * 64
+    lock_path.write_text(json.dumps(lock_mut, indent=2) + "\n", encoding="utf-8")
+
     upd_ref_dry = subprocess.run(
         [
             sys.executable,
@@ -2423,7 +2483,7 @@ def test_workflow_bundle_mission_brief_skills_and_refresh_flag(tmp_path: Path) -
     )
     assert bad_force.returncode != 0
 
-    # --refresh-workflow WITH --force overwrites the local edit and removes stale _upstream/ copy
+    # --refresh-workflow WITH --force overwrites the local edit, removes stale _upstream/ copy, and updates base SHA
     upd_force = subprocess.run(
         [
             sys.executable,
@@ -2443,6 +2503,13 @@ def test_workflow_bundle_mission_brief_skills_and_refresh_flag(tmp_path: Path) -
     assert upd_force.returncode == 0, upd_force.stderr
     assert "# Prompt 1.2:" in p12.read_text(encoding="utf-8")
     assert not p12_up.exists()
+    lock_after_force = json.loads(lock_path.read_text(encoding="utf-8"))
+    forced_sha = hashlib.sha256(p12.read_bytes()).hexdigest()
+    recorded_entry = next(
+        e for e in lock_after_force["scaffold_files"]
+        if e["target_path"] == "docs/workflow/prompts/1.2_compliance_matrix.md"
+    )
+    assert recorded_entry["sha256"] == forced_sha
 
     # H4: zero .antigravity references in bootstrapped SKILL.md, DECISION_GATES.md, and docs/workflow/
     for check_file in (
@@ -2676,14 +2743,28 @@ def test_every_prompt_has_completion_step_and_walks_22_in_order(tmp_path: Path) 
     # Verify AGENTS.md §5 mentions --complete
     assert "status.py --complete" in (target / "AGENTS.md").read_text(encoding="utf-8")
 
+    # K3: Verify Prompt 4.1 stop rule permits saving its plan and recording completion
+    p41_text = (prompts_dir / "4.1_env_audit_plan.md").read_text(encoding="utf-8")
+    assert (
+        "Saving the plan to docs/stage_outputs/4.1_env_audit_plan.md and recording completion are allowed; "
+        "make no environment, dependency, or source changes until approval."
+    ) in p41_text
+    assert "before taking any write actions" not in p41_text
+
     # Walk all 22 prompts using each prompt file's own ## Completion Step command + prerequisite artifacts
+    walk_env = {**os.environ, "EMDW_ASSUME_FEA_TOOLS": "1"}
     sys.path.insert(0, str(target))
     try:
         seen: list[str] = []
-        # Make smoke test marker checkable without running real Gmsh/GetDP in this unit test
+        # K1: Stub FEA tool availability via EMDW_ASSUME_FEA_TOOLS=1 so all 22 prompts walk without FEA extras
         for _ in range(25):
             st_json = json.loads(
-                subprocess.check_output([sys.executable, "scripts/status.py", "--json"], cwd=target, text=True)
+                subprocess.check_output(
+                    [sys.executable, "scripts/status.py", "--json"],
+                    cwd=target,
+                    env=walk_env,
+                    text=True,
+                )
             )
             pid = st_json["next_prompt_id"]
             if pid is None:
@@ -2769,14 +2850,10 @@ def test_every_prompt_has_completion_step_and_walks_22_in_order(tmp_path: Path) 
                     json.dumps(cfg, indent=2), encoding="utf-8"
                 )
             elif pid == "4.2":
-                # Only run the marker check without needing native getdp in constrained environments
+                assert st_json["checks"]["smoke"]["fea_tools_available"] is True
                 marker = target / "docs" / "workflow" / "smoke_status.json"
                 marker.parent.mkdir(parents=True, exist_ok=True)
                 marker.write_text(json.dumps({"passed": True, "status": "passed"}), encoding="utf-8")
-                # Check if tools exist; if not, stop cleanly after verifying we reached 4.2
-                chk_tools = st_json["checks"]["smoke"]["fea_tools_available"]
-                if not chk_tools:
-                    break
                 cmd_tokens = ["python3", "scripts/status.py", "--complete", "4.2"]
             elif pid == "5.2":
                 (target / "docs" / "analytical_screening_results.md").write_text("# S5\n", encoding="utf-8")
@@ -2803,7 +2880,7 @@ def test_every_prompt_has_completion_step_and_walks_22_in_order(tmp_path: Path) 
                 op.write_text("# stub\n", encoding="utf-8")
 
             cmd_tokens[0] = sys.executable
-            subprocess.run(cmd_tokens, cwd=target, check=True, capture_output=True)
+            subprocess.run(cmd_tokens, cwd=target, env=walk_env, check=True, capture_output=True)
 
         assert seen == [
             "1.1", "1.2", "1.3",
@@ -2817,4 +2894,117 @@ def test_every_prompt_has_completion_step_and_walks_22_in_order(tmp_path: Path) 
     finally:
         if str(target) in sys.path:
             sys.path.remove(str(target))
+
+
+def test_refresh_workflow_three_way_compare(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """K2: Three-way compare on --refresh-workflow handles keep_local, auto-update, conflict, and resolved sync."""
+    import scripts.init_project as init_mod
+
+    target = tmp_path / "k2_three_way"
+    init_mod.bootstrap_project(
+        target=target,
+        project_name="K2_Three_Way",
+        material_ids=["vac_vacodur_49"],
+        standard_ids=[],
+        allow_dirty=True,
+    )
+
+    rel_11 = "docs/workflow/prompts/1.1_mission_discovery.md"
+    rel_22 = "docs/workflow/prompts/2.2_material_topology_brief.md"
+    p11 = target / rel_11
+    p22 = target / rel_22
+    up_22 = target / "docs" / "workflow" / "_upstream" / "prompts" / "2.2_material_topology_brief.md"
+
+    tailored_22 = p22.read_text(encoding="utf-8") + "\n# tailored local note\n"
+    p22.write_text(tailored_22, encoding="utf-8")
+    capsys.readouterr()
+
+    # 1. Tailored 2.2 + unchanged upstream, refreshed twice -> keep local silently, no copy, no warning
+    for _ in range(2):
+        init_mod.update_project_materials(
+            target=target, allow_dirty=True, refresh_workflow=True
+        )
+        err = capsys.readouterr().err
+        assert "Locally modified workflow file skipped" not in err
+        assert p22.read_text(encoding="utf-8") == tailored_22
+        assert not (target / "docs" / "workflow" / "_upstream").exists()
+
+    st_clean = subprocess.run(
+        [sys.executable, "scripts/status.py"], cwd=target, capture_output=True, text=True, check=False
+    )
+    assert "upstream prompt update" not in st_clean.stdout
+
+    # 2. Unmodified 1.1 changes upstream -> auto-overwritten and recorded base SHA updated
+    orig_render = init_mod._render_project_workflow_bundle
+    upstream_11_v2 = p11.read_bytes() + b"\n# upstream v2 update for 1.1\n"
+    upstream_22_v2 = (
+        tailored_22.replace("\n# tailored local note\n", "\n# upstream v2 update for 2.2\n").encode("utf-8")
+    )
+
+    def _render_v2_only_11(mats, stds, sha):
+        bundle = orig_render(mats, stds, sha)
+        bundle[rel_11] = upstream_11_v2
+        return bundle
+
+    monkeypatch.setattr(init_mod, "_render_project_workflow_bundle", _render_v2_only_11)
+    init_mod.update_project_materials(
+        target=target, allow_dirty=True, refresh_workflow=True
+    )
+    err = capsys.readouterr().err
+    assert "Locally modified workflow file skipped" not in err
+    assert p11.read_bytes() == upstream_11_v2
+    assert p22.read_text(encoding="utf-8") == tailored_22
+    assert not (target / "docs" / "workflow" / "_upstream").exists()
+    lock_after_v2_11 = json.loads((target / "library_lock.json").read_text(encoding="utf-8"))
+    rec_11 = next(e for e in lock_after_v2_11["scaffold_files"] if e["target_path"] == rel_11)
+    assert rec_11["sha256"] == hashlib.sha256(upstream_11_v2).hexdigest()
+
+    # 3. Tailored 2.2 + upstream changes 2.2 -> true conflict: write one _upstream copy and warn
+    def _render_v2_both(mats, stds, sha):
+        bundle = orig_render(mats, stds, sha)
+        bundle[rel_11] = upstream_11_v2
+        bundle[rel_22] = upstream_22_v2
+        return bundle
+
+    monkeypatch.setattr(init_mod, "_render_project_workflow_bundle", _render_v2_both)
+    init_mod.update_project_materials(
+        target=target, allow_dirty=True, refresh_workflow=True
+    )
+    err = capsys.readouterr().err
+    assert f"Locally modified workflow file skipped: {rel_22}" in err
+    assert p22.read_text(encoding="utf-8") == tailored_22
+    assert up_22.is_file() and up_22.read_bytes() == upstream_22_v2
+    assert len([p for p in (target / "docs" / "workflow" / "_upstream").rglob("*") if p.is_file()]) == 1
+
+    st_conflict = subprocess.run(
+        [sys.executable, "scripts/status.py"], cwd=target, capture_output=True, text=True, check=False
+    )
+    assert "1 upstream prompt update pending review" in st_conflict.stdout
+
+    # 4. User resolves conflict by adopting upstream (local == upstream) -> base SHA updated, stale copy deleted
+    p22.write_bytes(upstream_22_v2)
+    init_mod.update_project_materials(
+        target=target, allow_dirty=True, refresh_workflow=True
+    )
+    capsys.readouterr()
+    assert not (target / "docs" / "workflow" / "_upstream").exists()
+    lock_resolved = json.loads((target / "library_lock.json").read_text(encoding="utf-8"))
+    rec_22 = next(e for e in lock_resolved["scaffold_files"] if e["target_path"] == rel_22)
+    assert rec_22["sha256"] == hashlib.sha256(upstream_22_v2).hexdigest()
+
+    st_resolved = subprocess.run(
+        [sys.executable, "scripts/status.py"], cwd=target, capture_output=True, text=True, check=False
+    )
+    assert "upstream prompt update" not in st_resolved.stdout
+
+    # Re-tailoring after resolution against unchanged upstream v2 is silent again
+    p22.write_bytes(upstream_22_v2 + b"\n# second local tweak\n")
+    init_mod.update_project_materials(
+        target=target, allow_dirty=True, refresh_workflow=True
+    )
+    err = capsys.readouterr().err
+    assert "Locally modified workflow file skipped" not in err
+    assert not (target / "docs" / "workflow" / "_upstream").exists()
 

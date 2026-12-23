@@ -15,6 +15,7 @@ import argparse
 import datetime as dt
 import importlib.util
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -256,9 +257,10 @@ def _extract_open_human_gate_items(project_root: Path, gate_num: int) -> list[st
 
 
 def _check_smoke_status(project_root: Path, *, run_smoke: bool) -> dict[str, Any]:
-    has_gmsh = importlib.util.find_spec("gmsh") is not None
-    has_meshio = importlib.util.find_spec("meshio") is not None
-    has_getdp = shutil.which("getdp") is not None
+    assume_tools = os.environ.get("EMDW_ASSUME_FEA_TOOLS") == "1"
+    has_gmsh = assume_tools or (importlib.util.find_spec("gmsh") is not None)
+    has_meshio = assume_tools or (importlib.util.find_spec("meshio") is not None)
+    has_getdp = assume_tools or (shutil.which("getdp") is not None)
     fea_tools_ok = has_gmsh and has_meshio and has_getdp
     test_file = project_root / "tests" / "test_fea_smoke.py"
     marker_path = _smoke_marker_path(project_root)

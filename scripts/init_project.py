@@ -447,6 +447,26 @@ def _write_project_workflow_bundle(
     return written
 
 
+def _remove_stale_upstream_copy(resolved_target: Path, rel_path: str) -> None:
+    """Delete any staged copy under `docs/workflow/_upstream/` and prune empty parent dirs."""
+    stale_up = resolved_target / _conflict_upstream_path(rel_path)
+    if not stale_up.is_file():
+        return
+    stale_up.unlink()
+    up_root = resolved_target / "docs" / "workflow" / "_upstream"
+    parent = stale_up.parent
+    while parent != up_root and up_root in parent.parents:
+        try:
+            parent.rmdir()
+        except OSError:
+            break
+        parent = parent.parent
+    try:
+        up_root.rmdir()
+    except OSError:
+        pass
+
+
 def _plan_workflow_refresh(
     resolved_target: Path,
     old_scaffold_files: list[dict[str, Any]],
@@ -454,7 +474,10 @@ def _plan_workflow_refresh(
     *,
     force: bool,
 ) -> list[tuple[str, str, bytes]]:
-    """Classify each rendered workflow file as create/unchanged/update/overwrite/conflict_skip."""
+    """Classify each rendered workflow file using three-way compare (local, base, upstream).
+
+    Returns actions in: create, unchanged, update, overwrite, keep_local, conflict_skip.
+    """
     sf_by_path = {
         e["target_path"]: str(e.get("sha256", ""))
         for e in old_scaffold_files
@@ -471,11 +494,13 @@ def _plan_workflow_refresh(
         if disk_sha == new_sha:
             plan.append(("unchanged", rel, new_bytes))
             continue
-        recorded_sha = sf_by_path.get(rel)
-        if recorded_sha and disk_sha == recorded_sha:
+        recorded_sha = sf_by_path.get(rel) or None
+        if recorded_sha is not None and disk_sha == recorded_sha:
             plan.append(("update", rel, new_bytes))
         elif force:
             plan.append(("overwrite", rel, new_bytes))
+        elif recorded_sha is not None and new_sha == recorded_sha:
+            plan.append(("keep_local", rel, new_bytes))
         else:
             plan.append(("conflict_skip", rel, new_bytes))
     return plan
@@ -1248,6 +1273,8 @@ def update_project_materials(
                 print(f"  Prune        : {rel}")
         if refresh_workflow:
             unchanged_count = sum(1 for action, _, _ in wf_plan if action == "unchanged")
+            kept_local_count = sum(1 for action, _, _ in wf_plan if action == "keep_local")
+            active_count = len(wf_plan) - unchanged_count - kept_local_count
             for action, rel, _ in wf_plan:
                 if action == "conflict_skip":
                     sib = _conflict_upstream_path(rel)
@@ -1258,7 +1285,10 @@ def update_project_materials(
                     print(f"  Update wf    : {rel}")
                 elif action == "create":
                     print(f"  Create wf    : {rel}")
-            print(f"  Workflow     : {len(wf_plan) - unchanged_count} changed/conflicted, {unchanged_count} unchanged")
+            summary = f"{active_count} changed/conflicted, {unchanged_count} unchanged"
+            if kept_local_count > 0:
+                summary += f", {kept_local_count} locally tailored (upstream unchanged)"
+            print(f"  Workflow     : {summary}")
         return {
             "dry_run": True,
             "project_name": old_lock.get("project_name"),
@@ -1378,6 +1408,16 @@ def update_project_materials(
         for action, rel, new_bytes in wf_plan:
             dest = resolved_target / rel
             if action == "unchanged":
+                new_sha = hashlib.sha256(new_bytes).hexdigest()
+                if sf_by_path.get(rel, {}).get("sha256") != new_sha:
+                    sf_by_path[rel] = {
+                        "target_path": rel,
+                        "bytes": len(new_bytes),
+                        "sha256": new_sha,
+                    }
+                _remove_stale_upstream_copy(resolved_target, rel)
+                continue
+            if action == "keep_local":
                 continue
             if action == "conflict_skip":
                 sib_rel = _conflict_upstream_path(rel)
@@ -1393,22 +1433,7 @@ def update_project_materials(
                 continue
             dest.parent.mkdir(parents=True, exist_ok=True)
             dest.write_bytes(new_bytes)
-            if action == "overwrite":
-                stale_up = resolved_target / _conflict_upstream_path(rel)
-                if stale_up.is_file():
-                    stale_up.unlink()
-                    up_root = resolved_target / "docs" / "workflow" / "_upstream"
-                    parent = stale_up.parent
-                    while parent != up_root and up_root in parent.parents:
-                        try:
-                            parent.rmdir()
-                        except OSError:
-                            break
-                        parent = parent.parent
-                    try:
-                        up_root.rmdir()
-                    except OSError:
-                        pass
+            _remove_stale_upstream_copy(resolved_target, rel)
             sf_by_path[rel] = {
                 "target_path": rel,
                 "bytes": len(new_bytes),
@@ -1418,7 +1443,7 @@ def update_project_materials(
         scaffold_files_list = [sf_by_path[k] for k in sorted(sf_by_path)]
         print(
             f"Refreshed docs/workflow/ & Antigravity prompt skills: "
-            f"{updated_wf_count} updated, {skipped_wf_count} locally modified skipped.",
+            f"{updated_wf_count} updated, {skipped_wf_count} conflict(s) skipped.",
             file=sys.stderr,
         )
 

@@ -20,7 +20,7 @@ STEP A: ENVIRONMENT & ASSET AUDIT (Generate Plan Only)
    - Open-source FEA tooling: gmsh, getdp, and/or elmerfem (FEMM/pyfemm strictly excluded).
 3. Verify config/design_requirements.json (schema v2.3), data/materials/*.csv, and library_lock.json.
 4. Output a concise Setup Plan Artifact describing toolchain status, venv manager (uv/venv), chosen 2D FEA solver (Gmsh + GetDP or ElmerFEM), and proposed directory layout.
-STOP HERE and await explicit human approval before taking any write actions.
+STOP HERE and await explicit human approval. Saving the plan to docs/stage_outputs/4.1_env_audit_plan.md and recording completion are allowed; make no environment, dependency, or source changes until approval.
 ```
 
 ```text
