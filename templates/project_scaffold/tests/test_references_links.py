@@ -125,6 +125,8 @@ def validate_references_links(project_root: Path = PROJECT_ROOT) -> list[str]:
     if refs_dir.is_dir():
         for pdf_path in sorted(refs_dir.rglob("*.pdf")):
             rel_pdf = pdf_path.relative_to(project_root).as_posix()
+            if rel_pdf.startswith("docs/references/inbox/"):
+                continue
             entry = entries_by_path.get(rel_pdf)
             if entry is None:
                 errors.append(f"PDF on disk has no entry in references_links.yaml: {rel_pdf}")
@@ -196,3 +198,10 @@ def test_validate_references_links_catches_missing_and_mismatched_pdfs(tmp_path:
     manifest.write_text(yaml.safe_dump([bad_entry], sort_keys=False), encoding="utf-8")
     errs_bad = validate_references_links(tmp_path)
     assert any("SHA-256 mismatch" in e for e in errs_bad)
+
+    # Waiting PDF in docs/references/inbox/ does not fail manifest validation
+    manifest.write_text(yaml.safe_dump([present_entry], sort_keys=False), encoding="utf-8")
+    inbox_dir = refs_dir / "inbox"
+    inbox_dir.mkdir(parents=True, exist_ok=True)
+    (inbox_dir / "waiting.pdf").write_bytes(b"%PDF-1.4\n" + b"w" * 1500)
+    assert validate_references_links(tmp_path) == []

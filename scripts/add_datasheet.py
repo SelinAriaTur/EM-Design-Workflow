@@ -252,6 +252,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Official HTTPS source URL (omit if unavailable / on request).",
     )
     parser.add_argument(
+        "--checked-online",
+        action="store_true",
+        help="Assert that you downloaded this exact file from --url today; sets url_checked_on to today and online_matches_local: true (requires --url).",
+    )
+    parser.add_argument(
         "--access",
         type=str,
         default=None,
@@ -303,6 +308,11 @@ def main(argv: list[str] | None = None) -> int:
 
         src_pdf = input_pdfs[0].resolve()
         verify_pdf_magic(src_pdf)
+        pdf_size = src_pdf.stat().st_size
+        if pdf_size <= 1024:
+            raise ValueError(
+                f"PDF too small ({pdf_size} bytes; must be > 1024 bytes, possible corrupt or placeholder file): {src_pdf}"
+            )
         actual_sha = sha256_file(src_pdf)
 
         catalog_raw = catalog_path.read_text(encoding="utf-8")
@@ -369,8 +379,19 @@ def main(argv: list[str] | None = None) -> int:
         url = args.url.strip() if args.url else None
         if url is not None and not url.startswith("https://"):
             raise ValueError(f"--url must start with 'https://', got {url!r}.")
+        if args.checked_online and url is None:
+            raise ValueError("--checked-online requires --url https://...")
 
-        access = args.access or ("public_direct" if url else "unknown")
+        if args.access is not None:
+            access = args.access
+        elif (
+            updating_wanted
+            and isinstance(existing_entry.get("access"), str)
+            and existing_entry["access"].strip()
+        ):
+            access = existing_entry["access"].strip()
+        else:
+            access = "public_direct" if url else "unknown"
         if access not in vm.VALID_ACCESS_MODES:
             raise ValueError(
                 f"Invalid --access {access!r}. Valid modes: {', '.join(sorted(vm.VALID_ACCESS_MODES))}."
@@ -420,9 +441,9 @@ def main(argv: list[str] | None = None) -> int:
             "product": product,
             "url": url,
             "access": access,
-            "url_checked_on": dt.date.today().isoformat() if url else None,
+            "url_checked_on": dt.date.today().isoformat() if args.checked_online else None,
             "sha256": actual_sha,
-            "online_matches_local": True,
+            "online_matches_local": True if args.checked_online else None,
         }
         if args.note:
             link_entry["note"] = args.note.strip()
@@ -451,11 +472,27 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Moved PDF      : {dest_rel}")
         print(f"Updated links  : {links_path.relative_to(repo_root).as_posix()}")
         print(f"Updated catalog: {catalog_action}")
+        if updating_wanted and existing_entry.get("notes"):
+            print(
+                f"Reminder: update the 'notes' field for '{entry_id}' in data/materials/catalog.yaml "
+                "(still carries its wanted-entry note)."
+            )
     except (FileNotFoundError, ValueError, yaml.YAMLError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
 
-    return vm.main(["--repo-root", str(repo_root)])
+    val_rc = vm.main(["--repo-root", str(repo_root)])
+    if val_rc != 0:
+        links_path.write_text(links_raw, encoding="utf-8")
+        catalog_path.write_text(catalog_raw, encoding="utf-8")
+        if dest_pdf.exists() and not src_pdf.exists():
+            shutil.move(str(dest_pdf), str(src_pdf))
+        print(
+            f"Error: validate_materials.py failed (exit {val_rc}); rolled back PDF move and YAML edits.",
+            file=sys.stderr,
+        )
+        return 1
+    return 0
 
 
 if __name__ == "__main__":

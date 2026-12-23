@@ -17,7 +17,7 @@ You are assisting an engineer designing radial-flux PM machines. Follow these ru
 ## 3. Datasheet Naming & Provenance Convention
 - Drop new supplier PDFs into `datasheets/inbox/` (gitignored) and run `python3 scripts/add_datasheet.py` (with `--id <catalog_id>` for a `status: wanted` entry, or `--category <subsystem>` plus `--supplier`, `--product`, `--keyspec`, `--url`, `--access` for a new one).
 - Subsystem folders under `datasheets/`: `laminations/`, `magnets/`, `conductors/`, `insulation/`, `sleeves/`, `thermal_and_cooling/`, `mechanical_and_ancillaries/`, `power_electronics/`.
-- The script enforces `<Supplier>_<Grade-or-Product>_<KeySpec>.pdf` (no spaces), checks `%PDF-` magic bytes, SHA-256 uniqueness, and flat filename uniqueness across `datasheets/`, updates `datasheets/datasheet_links.yaml` and `data/materials/catalog.yaml` (never writing `si_properties` or `curves`), and runs `scripts/validate_materials.py`.
+- The script enforces `<Supplier>_<Grade-or-Product>_<KeySpec>.pdf` (no spaces), checks `%PDF-` magic bytes, `> 1024` bytes, SHA-256 uniqueness, and flat filename uniqueness across `datasheets/`, updates `datasheets/datasheet_links.yaml` (`url_checked_on: null` and `online_matches_local: null` by default; pass `--checked-online` with `--url` only if you downloaded that exact file from `--url` today) and `data/materials/catalog.yaml` (never writing `si_properties` or `curves`), and runs `scripts/validate_materials.py` (rolling back on failure).
 - Always update `data/materials/catalog.yaml` whenever a datasheet is superseded or digitized.
 
 ## 4. Open-Source, Python-Native Toolchain Bias

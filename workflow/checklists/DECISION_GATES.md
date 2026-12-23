@@ -12,7 +12,7 @@ Use this checklist at every phase boundary for **radial-flux permanent magnet sy
 - [ ] Package envelope separated from housing: `max_outer_diameter_m` and `stator_housing_radial_thickness_m` recorded.
 - [ ] Mission duty cycle captured: `continuous_active_power_w`, `peak_regen_power_w`, `peak_pulse_duration_s`, weighted `operating_points` (`sum(weight) == 1.0`), and `mass_equivalence_kg_per_kw_loss`.
 - [ ] All Gate 1 `NOT DEFINED IN SOURCES` gaps from Prompt 1.1/1.3 closed in `docs/Baseline_Requirements_Master.md` (v1) (either citation-backed from active specs or explicitly tagged `[Engineering Assumption — Gate 1]`); internal engineering choices (`ucg_safe_state`, phase count, cooling architecture, topology, sensor) parked in Appendix A for Gate 2.
-- [ ] Superseded drafts retired via `python3 scripts/ingest_references.py --reject <path>`; folders (`.gitkeep`), assumption specs, and `docs/references/references_links.yaml` are Git-tracked while third-party PDFs stay local (gitignored) and recorded in `references_links.yaml` (`pytest tests/test_references_links.py` passing).
+- [ ] Superseded PDFs retired via `python3 scripts/ingest_references.py --reject <path>`; superseded assumption drafts (`.md`) moved to `docs/references/rejected/` by hand; `docs/references/inbox/` is empty; folders (`.gitkeep`), assumption specs, and `docs/references/references_links.yaml` are Git-tracked while third-party PDFs stay local (gitignored) and recorded in `references_links.yaml` (`pytest tests/test_references_links.py` passing).
 
 ## Gate 2 — Lock Materials, Rotor Hub/Shaft, Phase/Connection, Inverter Interface & Radial-Flux Topology (End of Stage 2)
 - [ ] Checked `EM-Design-Workflow/data/materials/catalog.yaml` first; missing datasheets sourced into `docs/references/datasheets/` (and reusable public PDFs cataloged upstream).
@@ -24,7 +24,7 @@ Use this checklist at every phase boundary for **radial-flux permanent magnet sy
 - [ ] Rotor containment sleeve locked (required if `radial_inner_rotor` + `spm_*`; `null` if `ipm_*` or `radial_outer_rotor`) using **composite laminate** `allowable_hoop_stress_pa`, `youngs_modulus_hoop_pa`, `cte_hoop_per_k`, and matrix `T_g`.
 - [ ] Phase count, `winding_connection` (`star_isolated` for 6-phase), `parallel_paths_max`, `ucg_safe_state`, SVPWM `inverter_modulation_index_max`, `min_pwm_to_fund_ratio`, `pdiv_min_v_pk`, and optional `inverter_loss_model` locked.
 - [ ] Conductor technology, insulation thermal class, `max_winding_hotspot_c`, `coolant_type`, and `coolant_inlet_temp_c` locked.
-- [ ] `docs/Baseline_Requirements_Master.md` upgraded to v2, rejected candidate datasheets moved to `docs/references/rejected/`, and `library_lock.json` synced via `scripts/init_project.py --update-materials`.
+- [ ] `docs/Baseline_Requirements_Master.md` upgraded to v2, rejected candidate datasheets retired via `python3 scripts/ingest_references.py --reject <path>`, `docs/references/inbox/` is empty, and `library_lock.json` synced via `scripts/init_project.py --update-materials`.
 
 ## Gate 3 — Approve Frozen SI Contract (v2.3), Material Snapshot & Sweep Ranges (End of Stage 3)
 - [ ] Demagnetization & Fault Test Matrix defined using **amplitude-invariant Park peak currents** (`i_d_pk_a`, `i_q_pk_a`), tagging hot AND cold-soak (`t_ambient_min_c`) short circuits (`CASE-04` / `CASE-04_COLD` / `CASE-05` / `CASE-05_COLD` / `CASE-07` / `CASE-07_COLD`) as `solve_transient_ode`.

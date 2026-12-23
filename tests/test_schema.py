@@ -547,6 +547,44 @@ def test_prompt_library_completeness() -> None:
         assert pid in readme_text, f"Missing {pid} in workflow/prompts/README.md"
 
 
+def _scan_repo_for_forbidden_patterns(
+    patterns_path: Path,
+) -> tuple[str, int, str | None] | None:
+    """Scan tracked paths and text files without exposing patterns or matches in test locals."""
+    raw_patterns = [
+        line.strip()
+        for line in patterns_path.read_text(encoding="utf-8").splitlines()
+        if line.strip() and not line.strip().startswith("#")
+    ]
+    if not raw_patterns:
+        return ("empty", 0, None)
+
+    compiled: list[tuple[int, re.Pattern[str]]] = []
+    for idx, pat_str in enumerate(raw_patterns, start=1):
+        try:
+            compiled.append((idx, re.compile(pat_str, re.IGNORECASE)))
+        except re.error as exc:
+            return ("invalid_regex", idx, exc.msg)
+
+    text_exts = {".md", ".json", ".yaml", ".yml", ".py", ".toml", ".txt"}
+    raw = subprocess.check_output(["git", "ls-files", "-z"], cwd=REPO_ROOT)
+    for rel_bytes in raw.split(b"\x00"):
+        if not rel_bytes:
+            continue
+        rel = rel_bytes.decode("utf-8", errors="replace")
+        for idx, pat in compiled:
+            if pat.search(rel) is not None:
+                return ("path", idx, None)
+        path = REPO_ROOT / rel
+        if not path.is_file() or path.suffix.lower() not in text_exts:
+            continue
+        content = path.read_text(encoding="utf-8", errors="ignore")
+        for idx, pat in compiled:
+            if pat.search(content) is not None:
+                return ("content", idx, rel)
+    return None
+
+
 def test_company_name_hygiene() -> None:
     try:
         inside = subprocess.run(
@@ -565,45 +603,23 @@ def test_company_name_hygiene() -> None:
     if not patterns_path.is_file():
         pytest.skip("context/forbidden_patterns.txt not present")
 
-    raw_patterns = [
-        line.strip()
-        for line in patterns_path.read_text(encoding="utf-8").splitlines()
-        if line.strip() and not line.strip().startswith("#")
-    ]
-    if not raw_patterns:
+    finding = _scan_repo_for_forbidden_patterns(patterns_path)
+    if finding is None:
+        return
+    kind, idx, detail = finding
+    if kind == "empty":
         pytest.skip("No patterns configured in context/forbidden_patterns.txt")
-
-    compiled: list[tuple[int, re.Pattern[str]]] = []
-    for idx, pat_str in enumerate(raw_patterns, start=1):
-        try:
-            compiled.append((idx, re.compile(pat_str, re.IGNORECASE)))
-        except re.error as exc:
-            pytest.fail(
-                f"Invalid regex in context/forbidden_patterns.txt at pattern index {idx}: {exc.msg}",
-                pytrace=False,
-            )
-
-    text_exts = {".md", ".json", ".yaml", ".yml", ".py", ".toml", ".txt"}
-    raw = subprocess.check_output(["git", "ls-files", "-z"], cwd=REPO_ROOT)
-    for rel_bytes in raw.split(b"\x00"):
-        if not rel_bytes:
-            continue
-        rel = rel_bytes.decode("utf-8", errors="replace")
-        for idx, pat in compiled:
-            m = pat.search(rel)
-            if m is not None:
-                pytest.fail(
-                    f"Forbidden pattern #{idx} matched a tracked file path",
-                    pytrace=False,
-                )
-        path = REPO_ROOT / rel
-        if not path.is_file() or path.suffix.lower() not in text_exts:
-            continue
-        content = path.read_text(encoding="utf-8", errors="ignore")
-        for idx, pat in compiled:
-            m = pat.search(content)
-            if m is not None:
-                pytest.fail(f"Forbidden pattern #{idx} matched in {rel}", pytrace=False)
+    if kind == "invalid_regex":
+        pytest.fail(
+            f"Invalid regex in context/forbidden_patterns.txt at pattern index {idx}: {detail}",
+            pytrace=False,
+        )
+    if kind == "path":
+        pytest.fail(
+            f"Forbidden pattern #{idx} matched a tracked file path",
+            pytrace=False,
+        )
+    pytest.fail(f"Forbidden pattern #{idx} matched in {detail}", pytrace=False)
 
 
 def test_schema_and_pydantic_loader_required_nullable_parity() -> None:

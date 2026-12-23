@@ -20,7 +20,7 @@ from scripts import ingest_references as ir  # noqa: E402
 from src.reference_utils import DEFAULT_REFERENCES_MANIFEST_HEADER, ensure_reference_subdirs  # noqa: E402
 
 
-def _make_pdf(path: Path, payload: bytes = b"%PDF-1.4\n%sample\n" + b"0" * 1024) -> str:
+def _make_pdf(path: Path, payload: bytes = b"%PDF-1.4\n%sample\n" + b"0" * 2048) -> str:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(payload)
     return hashlib.sha256(payload).hexdigest()
@@ -335,3 +335,91 @@ def test_dry_run_leaves_files_and_manifest_unchanged(tmp_path: Path) -> None:
     assert pdf.is_file()
     assert manifest.read_text(encoding="utf-8") == before
     assert list((proj / "docs" / "references" / "regulations").glob("*.pdf")) == []
+
+
+def test_pending_inbox_pdf_passes_manifest_check_and_prints_reminder(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    proj = _init_project_dir(tmp_path, "proj_pending")
+    pdf1 = proj / "docs" / "references" / "inbox" / "first.pdf"
+    pdf2 = proj / "docs" / "references" / "inbox" / "second_waiting.pdf"
+    _make_pdf(pdf1, b"%PDF-1.4\n%first\n" + b"1" * 1500)
+    _make_pdf(pdf2, b"%PDF-1.4\n%second\n" + b"2" * 1500)
+
+    rc = ir.main(
+        [
+            "--project-root",
+            str(proj),
+            "--upstream",
+            str(tmp_path / "no_upstream"),
+            str(pdf1),
+            "--kind",
+            "regulation",
+            "--issuer",
+            "IEC",
+            "--title",
+            "60664-1",
+            "--revision",
+            "Ed3",
+        ]
+    )
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert not pdf1.exists()
+    assert pdf2.is_file()
+    assert "Pending PDFs still waiting in docs/references/inbox/ (1):" in out
+    assert "second_waiting.pdf" in out
+
+
+def test_reject_warns_for_link_only_lock_and_resolves_cwd_relative_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    proj = _init_project_dir(tmp_path, "proj_reject_e5")
+    ds_dir = proj / "docs" / "references" / "datasheets"
+    pdf = ds_dir / "VAC_LinkOnly_020mm.pdf"
+    sha = _make_pdf(pdf, b"%PDF-1.4\n%link-only\n" + b"l" * 1500)
+    manifest = proj / "docs" / "references" / "references_links.yaml"
+    manifest.write_text(
+        DEFAULT_REFERENCES_MANIFEST_HEADER
+        + yaml.safe_dump(
+            [
+                {
+                    "path": "docs/references/datasheets/VAC_LinkOnly_020mm.pdf",
+                    "title": "LinkOnly",
+                    "issuer": "VAC",
+                    "url": None,
+                    "access": "unknown",
+                    "retrieved_on": "2026-12-01",
+                    "revision": "020mm",
+                    "sha256": sha,
+                }
+            ],
+            sort_keys=False,
+        ),
+        encoding="utf-8",
+    )
+    (proj / "library_lock.json").write_text(
+        json.dumps(
+            {
+                "upstream_repo": "EM-Design-Workflow",
+                "files": [],
+                "link_only_pdfs": [
+                    {
+                        "origin": "pdf:vac_link_only",
+                        "target_path": "docs/references/datasheets/VAC_LinkOnly_020mm.pdf",
+                        "expected_sha256": sha,
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    monkeypatch.chdir(ds_dir)
+    rc = ir.main(["--project-root", str(proj), "--reject", "VAC_LinkOnly_020mm.pdf"])
+    captured = capsys.readouterr()
+    assert rc == 0
+    assert "library_lock.json" in captured.err
+    assert not pdf.exists()
+    assert (proj / "docs" / "references" / "rejected" / "VAC_LinkOnly_020mm.pdf").is_file()
+

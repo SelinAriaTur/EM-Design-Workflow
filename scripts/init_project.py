@@ -877,7 +877,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--no-prune",
         action="store_true",
-        help="With --update-materials, keep deselected locked files on disk instead of pruning CSVs or moving deselected PDFs to rejected/ (still migrates flat pre-v2.3 PDF paths).",
+        help=(
+            "With --update-materials, keep deselected locked files on disk instead of pruning CSVs "
+            "or moving deselected PDFs to rejected/ (still migrates flat pre-v2.3 PDF paths). "
+            "Kept files leave library_lock.json so later pruning runs will not remove them; "
+            "delete them or move PDFs to docs/references/rejected/ by hand."
+        ),
     )
     parser.add_argument(
         "--clear",

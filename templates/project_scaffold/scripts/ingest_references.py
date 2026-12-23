@@ -69,6 +69,9 @@ def _load_lock_indexes(
     for rec in lock_data.get("link_only_pdfs", []) or []:
         if not isinstance(rec, dict):
             continue
+        tpath = rec.get("target_path")
+        if isinstance(tpath, str) and tpath:
+            locked_targets.add(tpath)
         val = rec.get("expected_sha256") or rec.get("sha256")
         if isinstance(val, str) and val and val not in by_sha:
             by_sha[val] = rec
@@ -99,6 +102,19 @@ def _load_upstream_links_indexes(
     return by_sha, by_path
 
 
+def _print_pending_inbox(project_root: Path) -> None:
+    inbox_dir = project_root / "docs" / "references" / "inbox"
+    if not inbox_dir.is_dir():
+        return
+    pending = sorted(
+        p.name for p in inbox_dir.iterdir() if p.is_file() and p.suffix.lower() == ".pdf"
+    )
+    if pending:
+        print(f"Pending PDFs still waiting in docs/references/inbox/ ({len(pending)}):")
+        for name in pending:
+            print(f"  - {name}")
+
+
 def _run_references_test(project_root: Path) -> int:
     test_file = project_root / "tests" / "test_references_links.py"
     if not test_file.is_file():
@@ -121,7 +137,11 @@ def _handle_reject(
     rejected_dir = (refs_dir / "rejected").resolve()
     inbox_dir = (refs_dir / "inbox").resolve()
 
-    candidate = reject_arg if reject_arg.is_absolute() else (project_root / reject_arg)
+    if reject_arg.is_absolute():
+        candidate = reject_arg
+    else:
+        cwd_candidate = (Path.cwd() / reject_arg).resolve()
+        candidate = cwd_candidate if cwd_candidate.is_file() else (project_root / reject_arg).resolve()
     src_file = candidate.resolve()
     if not src_file.is_file():
         print(f"Error: File to reject not found: {reject_arg}", file=sys.stderr)
@@ -197,6 +217,7 @@ def _handle_reject(
         print(f"Rejected PDF: {old_rel} -> {rejected_rel}")
 
     write_references_manifest(manifest_path, by_path, header=header)
+    _print_pending_inbox(project_root)
     return _run_references_test(project_root)
 
 
@@ -510,6 +531,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
 
+    _print_pending_inbox(project_root)
     return _run_references_test(project_root)
 
 
