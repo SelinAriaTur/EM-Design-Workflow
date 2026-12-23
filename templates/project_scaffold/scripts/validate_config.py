@@ -14,6 +14,7 @@ if sys.version_info < (3, 11):
 import argparse
 import difflib
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -154,6 +155,16 @@ def validate_config_file(
                     path = _format_json_path(list(err.absolute_path))
                     if err.validator == "additionalProperties" and path in reported_extra_parents:
                         continue
+                    if err.validator == "required":
+                        m = re.match(r"^'([^']+)' is a required property", err.message)
+                        if m:
+                            missing_key = m.group(1)
+                            missing_path = f"{path}.{missing_key}" if path != "<root>" else missing_key
+                            if missing_path in reported_paths:
+                                continue
+                            errors.append(f"{missing_path}: {err.message}")
+                            reported_paths.add(missing_path)
+                            continue
                     if path in reported_paths:
                         continue
                     errors.append(f"{path}: {err.message}")

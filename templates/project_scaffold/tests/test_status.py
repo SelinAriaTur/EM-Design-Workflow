@@ -207,6 +207,41 @@ def test_plausibility_warning_shows_warn_and_holds_gate3_commit(
     assert "[WARN] design_requirements.json" in text
     assert report["gate_auto_passed"][3] is False
     assert report["suggested_gate"] == 2
+    # J2: held Gate 3 MUST stop next-prompt walk at Stage 3 (never jump to Stage 4!)
+    assert report["stage"] == 3
+    assert report["held_gate"] == 3
+    assert report["next_prompt_id"] is None
+    assert "Stage 3 – Gate 3 held" in text
+    assert "Gate 3 held:" in text
+    assert report["suggested_commit"] is not None
+
+
+def test_unrecorded_earlier_prompt_and_pending_upstream_updates(tmp_path: Path) -> None:
+    """J1 repro: later Stage 1 done without recording 1.1 prints hint; J4: reports _upstream/ count."""
+    proj = _seed_project(tmp_path, "j1_j4")
+    (proj / "docs" / "mission_brief.md").write_text(
+        "# Mission Brief\n- **Application & Duty Class:** EV axle\n", encoding="utf-8"
+    )
+    baseline = proj / "docs" / "Baseline_Requirements_Master.md"
+    baseline.write_text(
+        baseline.read_text(encoding="utf-8")
+        .replace("Baseline v1 (Draft — Stage 1)", "Baseline v1 (Stage 1 Complete)")
+        .replace("| `REG-01` | | | | |", "| `REG-01` | Mass | <= 18 kg | none | Reg p.1 |"),
+        encoding="utf-8",
+    )
+    up_dir = proj / "docs" / "workflow" / "_upstream" / "prompts"
+    up_dir.mkdir(parents=True, exist_ok=True)
+    (up_dir / "1.2_compliance_matrix.md").write_text("# v2\n", encoding="utf-8")
+
+    rep1 = st.collect_status(proj)
+    txt1 = st.format_status(rep1)
+    assert rep1["stage"] == 1 and rep1["next_prompt_id"] == "1.1"
+    assert "Prompt 1.1 not recorded – if you ran it: python3 scripts/status.py --complete 1.1" in txt1
+    assert "1 upstream prompt update pending review" in txt1
+
+    (up_dir / "2.2_material_topology_brief.md").write_text("# v2\n", encoding="utf-8")
+    txt2 = st.format_status(st.collect_status(proj))
+    assert "2 upstream prompt updates pending review" in txt2
 
 
 def test_walk_all_22_prompts_exactly_once_in_order(

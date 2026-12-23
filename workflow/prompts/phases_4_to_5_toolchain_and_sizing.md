@@ -104,5 +104,5 @@ Audit against first-principles physics and the frozen limits above:
 
 Output a structured Gate 5 Pass / Flag / Red-Flag Audit Table:
 | Check Domain | Candidate 1 | Candidate 2 | Rating (PASS / FLAG / RED-FLAG) | Physics Rationale |
-Conclude with an explicit Go / No-Go recommendation for advancing to Stage 6 2D FEA.
+Conclude with an explicit Go / No-Go recommendation for advancing to Stage 6 2D FEA and save the audit table and recommendation to docs/gate5_audit.md.
 ```

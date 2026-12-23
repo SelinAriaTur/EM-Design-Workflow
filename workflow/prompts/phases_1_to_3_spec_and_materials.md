@@ -18,6 +18,7 @@ Use live web search to deliver three concise, actionable outputs:
 3. Pre-Gate 1 Open-Decisions & Missing-Inputs Table:
    - Separate external/regulatory PDF-sourced hard limits from internal engineering decisions (UCG safe-state strategy, phase count, cooling architecture, sensor/position feedback) and flag any missing customer/vehicle inputs to resolve before Gate 1 (noting which can be drafted as [Engineering Assumption — Gate 1] baseline specs under docs/references/assumptions/).
    - Put any new PDF in docs/references/inbox/ and run `python3 scripts/ingest_references.py`; use `--reject` to retire one.
+Save these three outputs to docs/stage_outputs/1.1_mission_discovery.md.
 ```
 
 ```text
@@ -84,7 +85,7 @@ Using live web search, provide gap-filling candidate options, missing technical 
 5. Conductors, Insulation (PDIV) & Magnet Bonding Adhesives: Strand/bar sizing, net k_cu, corona/PDIV endurance under dV/dt, and high-Tg adhesive lap-shear retention at t_ambient_min_c and T_max.
 6. Coolants & Power Electronics (SiC/IGBT): Temperature-tabulated fluid properties (density, cp, dynamic viscosity, thermal conductivity) + bulk boiling & wall-film coking limits, plus candidate inverter module R_DS,on(Tj), E_sw(V,I), R_th_jc/R_th_cf, and short-circuit SOA.
 
-Put any new PDF in docs/references/inbox/ and run `python3 scripts/ingest_references.py`; use `--reject` to retire one.
+Save the gap-filling discovery output to docs/stage_outputs/2.1_material_discovery.md. Put any new PDF in docs/references/inbox/ and run `python3 scripts/ingest_references.py`; use `--reject` to retire one.
 ```
 
 ```text
@@ -109,7 +110,7 @@ Evaluate regulatory legality, DC-link capacitor mass savings via interleaved PWM
 6. Winding, Conductor, Insulation (PDIV) & Cooling Trade-Off: Compacted Litz vs. Hairpin vs. Stranded
 Evaluate coils_per_slot_layers (1 vs. 2), net k_cu (after slot liner, separator, wedge, cooling channel), high-frequency k_AC = R_AC / R_DC, end-winding overhang vs. stack length budget, SiC dV/dt PDIV margin, stator bore oil-containment sleeve (if direct oil), and cooling architecture (jacket vs. end-winding spray vs. direct in-slot oil) allowable current density, bulk/wall-film temperature limits, and hotspot margin.
 
-Conclude with a clear Primary Recommendation and Fallback Recommendation. Support every claim with an explicit citation. Put any new PDF in docs/references/inbox/ and run `python3 scripts/ingest_references.py`; use `--reject` to retire one.
+Conclude with a clear Primary Recommendation and Fallback Recommendation. Support every claim with an explicit citation. Save the Trade-Off Brief to docs/stage_outputs/2.2_material_topology_brief.md. Put any new PDF in docs/references/inbox/ and run `python3 scripts/ingest_references.py`; use `--reject` to retire one.
 ```
 
 ```text

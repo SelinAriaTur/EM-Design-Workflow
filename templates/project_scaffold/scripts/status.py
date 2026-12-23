@@ -456,13 +456,29 @@ def collect_status(project_root: Path = PROJECT_ROOT, *, run_smoke: bool = False
         "deliverables_count": len(deliverables_files),
     }
 
-    # Per-prompt completion predicates covering ALL 22 prompts in strict order (H1)
+    # J4: Pending upstream workflow updates staged under docs/workflow/_upstream/
+    upstream_dir = root / "docs" / "workflow" / "_upstream"
+    pending_upstream_updates = (
+        sorted(p.relative_to(root).as_posix() for p in upstream_dir.rglob("*") if p.is_file())
+        if upstream_dir.is_dir()
+        else []
+    )
+    if pending_upstream_updates:
+        n_up = len(pending_upstream_updates)
+        noun = "update" if n_up == 1 else "updates"
+        warnings.append(
+            f"{n_up} upstream prompt {noun} pending review in docs/workflow/_upstream/"
+        )
+
+    # Per-prompt completion predicates covering ALL 22 prompts in strict order (H1/J1)
     prompt_done: dict[str, bool] = {
-        "1.1": mission_filled and "1.1" in progress,
+        "1.1": mission_filled
+        and (("1.1" in progress) or (root / "docs" / "stage_outputs" / "1.1_mission_discovery.md").is_file()),
         "1.2": ("1.2" in progress) or has_matrix,
         "1.3": (("1.3" in progress) or baseline_ver in ("v1_complete", "v2", "v3"))
         and baseline_ver in ("v1_complete", "v2", "v3"),
-        "2.1": "2.1" in progress,
+        "2.1": ("2.1" in progress)
+        or (root / "docs" / "stage_outputs" / "2.1_material_discovery.md").is_file(),
         "2.2": ("2.2" in progress)
         or (root / "docs" / "stage_outputs" / "2.2_material_topology_brief.md").is_file(),
         "2.3": (("2.3" in progress) or baseline_ver in ("v2", "v3"))
@@ -474,7 +490,8 @@ def collect_status(project_root: Path = PROJECT_ROOT, *, run_smoke: bool = False
         and cfg_frozen
         and not unmatched_catalog_ids
         and not cfg_example_sim_blocker,
-        "4.1": "4.1" in progress,
+        "4.1": ("4.1" in progress)
+        or (root / "docs" / "stage_outputs" / "4.1_env_audit_plan.md").is_file(),
         "4.2": smoke["fea_tools_available"] and smoke["status"] == "passed",
         "5.1": "5.1" in progress,
         "5.2": (("5.2" in progress) or outputs["analytical_screening_results"])
@@ -498,30 +515,86 @@ def collect_status(project_root: Path = PROJECT_ROOT, *, run_smoke: bool = False
     def _stage_prompts_done(stage_num: int) -> bool:
         return all(prompt_done[pid] for pid, s in PROMPT_ORDER if s == stage_num)
 
-    # Walk all 22 prompts strictly in order; first incomplete prompt is next.
+    # J1: Detect earlier prompts not recorded even though a later prompt is already done.
+    last_done_idx = -1
+    for idx, (pid, _) in enumerate(PROMPT_ORDER):
+        if prompt_done[pid]:
+            last_done_idx = idx
+    unrecorded_earlier_prompts = [
+        pid for idx, (pid, _) in enumerate(PROMPT_ORDER) if idx < last_done_idx and not prompt_done[pid]
+    ]
+
+    # J2: Explicit hold reasons for each gate
+    gate_hold_reasons: dict[int, list[str]] = {1: [], 2: [], 3: [], 4: [], 5: [], 6: [], 7: []}
+    if inbox_pdfs:
+        msg = f"{len(inbox_pdfs)} pending PDF(s) in docs/references/inbox/"
+        gate_hold_reasons[1].append(msg)
+        gate_hold_reasons[2].append(msg)
+    if refs_errors:
+        msg = f"references_links.yaml has {len(refs_errors)} error(s)"
+        gate_hold_reasons[1].append(msg)
+        gate_hold_reasons[2].append(msg)
+    if not selected_materials:
+        gate_hold_reasons[2].append("no materials locked in library_lock.json")
+    if lock_errors:
+        gate_hold_reasons[2].append("library_lock.json verification failed")
+    if not cfg_present:
+        gate_hold_reasons[3].append("config/design_requirements.json missing")
+    elif not cfg_loads:
+        gate_hold_reasons[3].append("config/design_requirements.json failed validation")
+    elif not cfg_frozen:
+        gate_hold_reasons[3].append(f"config status is {cfg_status!r} (requires 'FROZEN_BASE' or 'DESIGN_FREEZE')")
+    if unmatched_catalog_ids:
+        gate_hold_reasons[3].append(
+            f"catalog_id(s) missing from lock: {', '.join(unmatched_catalog_ids)}"
+        )
+    if cfg_example_sim_blocker:
+        gate_hold_reasons[3].append("config/design_requirements.json too similar to example")
+    if cfg_plausibility:
+        gate_hold_reasons[3].append(
+            f"{len(cfg_plausibility)} open SI plausibility warning(s) in config/design_requirements.json"
+        )
+    if not smoke["fea_tools_available"]:
+        gate_hold_reasons[4].append("FEA tools (gmsh/meshio/getdp) missing")
+    if smoke["status"] != "passed":
+        gate_hold_reasons[4].append("smoke test not passed — run `python3 scripts/status.py --run-smoke`")
+    if not outputs["analytical_screening_results"]:
+        gate_hold_reasons[5].append("docs/analytical_screening_results.md missing")
+    if not outputs["flux_map_lut"]:
+        gate_hold_reasons[6].append("docs/flux_map_lut.csv missing")
+    if not outputs["fea_demag_audit_summary"]:
+        gate_hold_reasons[6].append("docs/fea_demag_audit_summary.md missing")
+    if not outputs["deliverables_present"]:
+        gate_hold_reasons[7].append("docs/deliverables/ is empty")
+    if baseline_ver != "v3":
+        gate_hold_reasons[7].append("Baseline_Requirements_Master.md is not v3")
+
+    # Walk stages 1..7 strictly in order; stop at the first incomplete prompt OR held gate (J2).
     stage = 7
     next_pid: str | None = None
-    for pid, stg in PROMPT_ORDER:
-        if not prompt_done[pid]:
-            stage, next_pid = stg, pid
+    held_gate: int | None = None
+    held_gate_reasons: list[str] = []
+    for stg in range(1, 8):
+        incomplete = [pid for pid, s in PROMPT_ORDER if s == stg and not prompt_done[pid]]
+        if incomplete:
+            stage, next_pid = stg, incomplete[0]
+            break
+        if gate_hold_reasons[stg]:
+            stage = stg
+            held_gate = stg
+            held_gate_reasons = list(gate_hold_reasons[stg])
+            blockers.append(f"Gate {stg} held: {'; '.join(held_gate_reasons)}")
             break
 
-    # Cumulative automatic gate checks (Gate N requires Gate N-1 + all Stage N prompts + Stage N checks)
+    # Cumulative automatic gate checks (Gate N requires Gate N-1 + all Stage N prompts + zero hold reasons)
     base_corpus_ok = not inbox_pdfs and not refs_errors
-    g1 = base_corpus_ok and _stage_prompts_done(1)
-    g2 = g1 and base_corpus_ok and bool(selected_materials) and not lock_errors and _stage_prompts_done(2)
-    g3 = (
-        g2
-        and cfg_frozen
-        and not unmatched_catalog_ids
-        and not cfg_example_sim_blocker
-        and not cfg_plausibility
-        and _stage_prompts_done(3)
-    )
-    g4 = g3 and smoke["fea_tools_available"] and smoke["status"] == "passed" and _stage_prompts_done(4)
-    g5 = g4 and outputs["analytical_screening_results"] and _stage_prompts_done(5)
-    g6 = g5 and outputs["flux_map_lut"] and outputs["fea_demag_audit_summary"] and _stage_prompts_done(6)
-    g7 = g6 and outputs["deliverables_present"] and baseline_ver == "v3" and _stage_prompts_done(7)
+    g1 = base_corpus_ok and _stage_prompts_done(1) and not gate_hold_reasons[1]
+    g2 = g1 and _stage_prompts_done(2) and not gate_hold_reasons[2]
+    g3 = g2 and _stage_prompts_done(3) and not gate_hold_reasons[3]
+    g4 = g3 and _stage_prompts_done(4) and not gate_hold_reasons[4]
+    g5 = g4 and _stage_prompts_done(5) and not gate_hold_reasons[5]
+    g6 = g5 and _stage_prompts_done(6) and not gate_hold_reasons[6]
+    g7 = g6 and _stage_prompts_done(7) and not gate_hold_reasons[7]
     gate_auto_passed = {1: g1, 2: g2, 3: g3, 4: g4, 5: g5, 6: g6, 7: g7}
 
     suggested_gate: int | None = None
@@ -535,9 +608,10 @@ def collect_status(project_root: Path = PROJECT_ROOT, *, run_smoke: bool = False
         if suggested_gate is not None
         else []
     )
+    has_non_hold_blockers = any(not b.startswith("Gate ") for b in blockers)
     suggested_commit = (
         f'git add -A && git commit -m "{_GATE_COMMIT_MESSAGES[suggested_gate]}"'
-        if suggested_gate is not None and not blockers
+        if suggested_gate is not None and not has_non_hold_blockers
         else None
     )
 
@@ -552,6 +626,9 @@ def collect_status(project_root: Path = PROJECT_ROOT, *, run_smoke: bool = False
         "stage": stage,
         "next_prompt_id": next_pid,
         "next_prompt_path": _PROMPT_PATHS[next_pid] if next_pid is not None else None,
+        "held_gate": held_gate,
+        "held_gate_reasons": held_gate_reasons,
+        "unrecorded_earlier_prompts": unrecorded_earlier_prompts,
         "completed_prompts": [pid for pid, _ in PROMPT_ORDER if prompt_done[pid]],
         "progress_entries": progress,
         "checks": {
@@ -576,6 +653,7 @@ def collect_status(project_root: Path = PROJECT_ROOT, *, run_smoke: bool = False
             "selected_materials": selected_materials,
             "config_catalog_ids_missing_from_lock": unmatched_catalog_ids,
             "missing_link_only_pdfs": missing_link_only,
+            "pending_upstream_updates": pending_upstream_updates,
             "smoke": smoke,
             "outputs": outputs,
         },
@@ -598,7 +676,12 @@ def format_status(report: dict[str, Any]) -> str:
     def _tag(ok: bool) -> str:
         return "[OK]" if ok else "[--]"
 
-    if report["next_prompt_id"] is None:
+    if report.get("held_gate") is not None:
+        header = (
+            f"Stage {report['stage']} – Gate {report['held_gate']} held "
+            "(resolve blockers before advancing)"
+        )
+    elif report["next_prompt_id"] is None:
         header = "Stage 7 – complete (all 22 prompts completed)"
     else:
         header = f"Stage {report['stage']} – next: Prompt {report['next_prompt_id']} ({report['next_prompt_path']})"
@@ -649,6 +732,13 @@ def format_status(report: dict[str, Any]) -> str:
         f"  {_tag(out['fea_demag_audit_summary'])} docs/fea_demag_audit_summary.md      : {'present' if out['fea_demag_audit_summary'] else 'missing'}",
         f"  {_tag(out['deliverables_present'])} docs/deliverables/                   : {out['deliverables_count']} file(s)",
     ]
+
+    if report.get("unrecorded_earlier_prompts"):
+        lines.append("")
+        for pid in report["unrecorded_earlier_prompts"]:
+            lines.append(
+                f"Prompt {pid} not recorded – if you ran it: python3 scripts/status.py --complete {pid}"
+            )
 
     if report.get("stage4_smoke_hint"):
         lines.append("")

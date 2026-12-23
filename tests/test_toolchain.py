@@ -87,3 +87,5 @@ def test_scaffold_pyproject_declares_fea_extras() -> None:
     assert "ezdxf" in cad_joined
     report_joined = " ".join(extras["report"])
     assert "reportlab" in report_joined
+    deps_joined = " ".join(data["project"]["dependencies"])
+    assert "certifi" in deps_joined

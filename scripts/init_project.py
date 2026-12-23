@@ -311,9 +311,52 @@ def _list_catalog(
     print(_format_catalog_listing(materials_by_id, standards_by_id, markdown=False), end="")
 
 
-def _sibling_upstream_path(rel_path: str) -> str:
-    p = Path(rel_path)
-    return (p.parent / f"{p.stem}.upstream{p.suffix}").as_posix()
+PROMPT_OUTPUT_PATHS: dict[str, str | None] = {
+    "1.1": "docs/stage_outputs/1.1_mission_discovery.md",
+    "1.2": "docs/Baseline_Requirements_Master.md",
+    "1.3": "docs/Baseline_Requirements_Master.md",
+    "2.1": "docs/stage_outputs/2.1_material_discovery.md",
+    "2.2": "docs/stage_outputs/2.2_material_topology_brief.md",
+    "2.3": "docs/Baseline_Requirements_Master.md",
+    "3.1": "docs/Baseline_Requirements_Master.md",
+    "3.2": "config/design_requirements.json",
+    "4.1": "docs/stage_outputs/4.1_env_audit_plan.md",
+    "4.2": None,
+    "5.1": None,
+    "5.2": "docs/analytical_screening_results.md",
+    "5.2b": "docs/analytical_screening_results.md",
+    "5.3": "docs/gate5_audit.md",
+    "6.1": "src/materials/curve_validator.py",
+    "6.2": "src/fea/mesh_generator.py",
+    "6.3a": "docs/flux_map_lut.csv",
+    "6.3b": "docs/fea_demag_audit_summary.md",
+    "7.1": "docs/efficiency_map_data.csv",
+    "7.2": ".agents/skills/cad-and-deliverables-package/SKILL.md",
+    "7.3": "docs/deliverables/design_report_v1.md",
+    "7.4": "docs/gate7_audit.md",
+}
+
+
+def _conflict_upstream_path(rel_path: str) -> str:
+    """Return staging path under `docs/workflow/_upstream/` so prompts never collide."""
+    if rel_path.startswith("docs/workflow/"):
+        return f"docs/workflow/_upstream/{rel_path[len('docs/workflow/'):]}"
+    return f"docs/workflow/_upstream/{rel_path}"
+
+
+def _completion_instruction(pid: str) -> str:
+    out_path = PROMPT_OUTPUT_PATHS.get(pid)
+    if pid == "4.2":
+        return (
+            "Run `python3 scripts/status.py --run-smoke --complete 4.2` to verify "
+            "`tests/test_fea_smoke.py` and record completion."
+        )
+    if out_path:
+        return (
+            f"Save the output to `{out_path}` (if applicable) and run "
+            f"`python3 scripts/status.py --complete {pid} --output {out_path}`."
+        )
+    return f"Run `python3 scripts/status.py --complete {pid}` after confirming tests pass."
 
 
 def _render_project_workflow_bundle(
@@ -340,11 +383,14 @@ def _render_project_workflow_bundle(
     for pid, title, body in prompts:
         fname = _prompt_filename(pid, title)
         prompt_rel = f"docs/workflow/prompts/{fname}"
+        completion_line = _completion_instruction(pid)
         prompt_text = (
             f"# Prompt {pid}: {title}\n\n"
             f"> Run in this project workspace. See `docs/workflow/EM_Design_Workflow_Master.md` "
             f"and `docs/DECISION_GATES.md` for stage context.\n\n"
-            f"````text\n{body}````\n"
+            f"````text\n{body}````\n\n"
+            f"## Completion Step\n\n"
+            f"{completion_line}\n"
         )
         rendered[prompt_rel] = prompt_text.encode("utf-8")
 
@@ -359,8 +405,7 @@ def _render_project_workflow_bundle(
             f"# Prompt {pid}: {title}\n\n"
             f"Read and execute [`docs/workflow/prompts/{fname}`](../../../docs/workflow/prompts/{fname}) "
             "inside this project workspace, following all guardrails in `AGENTS.md`.\n"
-            f"When done, record completion with `python3 scripts/status.py --complete {pid}` "
-            "(optionally adding `--output <path>`) to confirm progress and check for blockers.\n"
+            f"When done: {completion_line}\n"
         )
         rendered[skill_rel] = skill_text.encode("utf-8")
         index_lines.append(f"| **Prompt {pid}** | {title} | [{fname}]({fname}) | `/{skill_name}` |")
@@ -1205,7 +1250,7 @@ def update_project_materials(
             unchanged_count = sum(1 for action, _, _ in wf_plan if action == "unchanged")
             for action, rel, _ in wf_plan:
                 if action == "conflict_skip":
-                    sib = _sibling_upstream_path(rel)
+                    sib = _conflict_upstream_path(rel)
                     print(f"  Modified (skip -> {sib}): {rel}")
                 elif action == "overwrite":
                     print(f"  Overwrite (--force): {rel}")
@@ -1335,7 +1380,7 @@ def update_project_materials(
             if action == "unchanged":
                 continue
             if action == "conflict_skip":
-                sib_rel = _sibling_upstream_path(rel)
+                sib_rel = _conflict_upstream_path(rel)
                 sib_dest = resolved_target / sib_rel
                 sib_dest.parent.mkdir(parents=True, exist_ok=True)
                 sib_dest.write_bytes(new_bytes)
@@ -1348,6 +1393,22 @@ def update_project_materials(
                 continue
             dest.parent.mkdir(parents=True, exist_ok=True)
             dest.write_bytes(new_bytes)
+            if action == "overwrite":
+                stale_up = resolved_target / _conflict_upstream_path(rel)
+                if stale_up.is_file():
+                    stale_up.unlink()
+                    up_root = resolved_target / "docs" / "workflow" / "_upstream"
+                    parent = stale_up.parent
+                    while parent != up_root and up_root in parent.parents:
+                        try:
+                            parent.rmdir()
+                        except OSError:
+                            break
+                        parent = parent.parent
+                    try:
+                        up_root.rmdir()
+                    except OSError:
+                        pass
             sf_by_path[rel] = {
                 "target_path": rel,
                 "bytes": len(new_bytes),

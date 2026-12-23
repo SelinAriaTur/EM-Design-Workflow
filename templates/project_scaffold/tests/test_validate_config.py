@@ -81,3 +81,13 @@ def test_validate_config_reports_paths_and_plausibility_warnings(
     assert "did you mean: coolant_type" in err
     assert err.count("winding_and_cooling.coolant_typ:") == 1
     assert err.count("electrical_operating_limits.inverter_modulation_index_max:") == 1
+
+    # J3: Missing required field is reported once (no duplicate jsonschema 'is a required property')
+    del raw["winding_and_cooling"]["coolant_typ"]
+    del raw["winding_and_cooling"]["coolant_type"]
+    cfg_path.write_text(json.dumps(raw, indent=2), encoding="utf-8")
+    rc_miss = vc.main([str(cfg_path), "--schema", str(SCHEMA_CFG), "--example", str(tmp_path / "no_ex.json")])
+    err_miss = capsys.readouterr().err
+    assert rc_miss == 1
+    assert err_miss.count("coolant_type") == 1
+    assert "is a required property" not in err_miss

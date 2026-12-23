@@ -92,6 +92,7 @@ Use live web search to deliver three concise, actionable outputs:
 3. Pre-Gate 1 Open-Decisions & Missing-Inputs Table:
    - Separate external/regulatory PDF-sourced hard limits from internal engineering decisions (UCG safe-state strategy, phase count, cooling architecture, sensor/position feedback) and flag any missing customer/vehicle inputs to resolve before Gate 1 (noting which can be drafted as [Engineering Assumption — Gate 1] baseline specs under docs/references/assumptions/).
    - Put any new PDF in docs/references/inbox/ and run `python3 scripts/ingest_references.py`; use `--reject` to retire one.
+Save these three outputs to docs/stage_outputs/1.1_mission_discovery.md.
 ```
 
 ```text
@@ -183,7 +184,7 @@ Using live web search, provide gap-filling candidate options, missing technical 
 5. Conductors, Insulation (PDIV) & Magnet Bonding Adhesives: Strand/bar sizing, net k_cu, corona/PDIV endurance under dV/dt, and high-Tg adhesive lap-shear retention at t_ambient_min_c and T_max.
 6. Coolants & Power Electronics (SiC/IGBT): Temperature-tabulated fluid properties (density, cp, dynamic viscosity, thermal conductivity) + bulk boiling & wall-film coking limits, plus candidate inverter module R_DS,on(Tj), E_sw(V,I), R_th_jc/R_th_cf, and short-circuit SOA.
 
-Put any new PDF in docs/references/inbox/ and run `python3 scripts/ingest_references.py`; use `--reject` to retire one.
+Save the gap-filling discovery output to docs/stage_outputs/2.1_material_discovery.md. Put any new PDF in docs/references/inbox/ and run `python3 scripts/ingest_references.py`; use `--reject` to retire one.
 ```
 
 ```text
@@ -208,7 +209,7 @@ Evaluate regulatory legality, DC-link capacitor mass savings via interleaved PWM
 6. Winding, Conductor, Insulation (PDIV) & Cooling Trade-Off: Compacted Litz vs. Hairpin vs. Stranded
 Evaluate coils_per_slot_layers (1 vs. 2), net k_cu (after slot liner, separator, wedge, cooling channel), high-frequency k_AC = R_AC / R_DC, end-winding overhang vs. stack length budget, SiC dV/dt PDIV margin, stator bore oil-containment sleeve (if direct oil), and cooling architecture (jacket vs. end-winding spray vs. direct in-slot oil) allowable current density, bulk/wall-film temperature limits, and hotspot margin.
 
-Conclude with a clear Primary Recommendation and Fallback Recommendation. Support every claim with an explicit citation. Put any new PDF in docs/references/inbox/ and run `python3 scripts/ingest_references.py`; use `--reject` to retire one.
+Conclude with a clear Primary Recommendation and Fallback Recommendation. Support every claim with an explicit citation. Save the Trade-Off Brief to docs/stage_outputs/2.2_material_topology_brief.md. Put any new PDF in docs/references/inbox/ and run `python3 scripts/ingest_references.py`; use `--reject` to retire one.
 ```
 
 ```text
@@ -437,7 +438,7 @@ Audit against first-principles physics and the frozen limits above:
 
 Output a structured Gate 5 Pass / Flag / Red-Flag Audit Table:
 | Check Domain | Candidate 1 | Candidate 2 | Rating (PASS / FLAG / RED-FLAG) | Physics Rationale |
-Conclude with an explicit Go / No-Go recommendation for advancing to Stage 6 2D FEA.
+Conclude with an explicit Go / No-Go recommendation for advancing to Stage 6 2D FEA and save the audit table and recommendation to docs/gate5_audit.md.
 ```
 
 **DECISION GATE 5:** Select 2–3 candidate geometries that pass EM loading, package-OD clearance, 3D end-turn sizing, dual-extreme cold/hot sleeve/bridge & shaft mechanics, rotordynamics, SVPWM/cold-UCG inverter headroom, mission-weighted objective, and LPTN thermal checks for 2D nonlinear FEA.
@@ -599,7 +600,7 @@ Act as a strict regulatory and homologation auditor in a FRESH audit context (do
    - Material composition, heavy rare-earth, modulus/density, and cost-cap rules.
 2. Output a structured table covering EVERY Stage 1 Constraint ID:
    Constraint ID | Parameter Name | Achieved Value | Regulatory Limit | Status (PASS/FAIL) | Article Citation
-3. Confirm explicitly at the bottom: "Stage 1 Constraint IDs Reconciled: X / X (0 omitted)" and flag any ambiguity immediately with "HOMOLOGATION ATTENTION REQUIRED".
+3. Confirm explicitly at the bottom: "Stage 1 Constraint IDs Reconciled: X / X (0 omitted)" and flag any ambiguity immediately with "HOMOLOGATION ATTENTION REQUIRED". Save the reconciliation table to docs/gate7_audit.md.
 ```
 
 **DECISION GATE 7:** Verify zero compliance exceptions in the fresh-context Prompt 7.4 audit, positive demag margin across all fault cases (including ODE-computed SC peaks) at `t_magnet_max_c`, positive cold/hot sleeve contact pressure (or outer-rotor/IPM bridge safety factor), `T_sc_pk` mechanical survival, critical speed margin, LPTN continuous/pulse hotspot compliance, verified STEP/DXF CAD exports (`cad_manifest.json`), tolerance-propagated BOM weight-range compliance (`bom_and_mass_rollup.csv`), prioritized prototyping/next-iteration recommendations, consolidated Design Report (`design_report_v1.md`/`.pdf`), and complete `library_lock.json` provenance. Freeze the design repo and hand off `docs/flux_map_lut.csv` to controls and verified `STEP`/`DXF` CAD packages to 3D CAD, structural, and CHT CFD teams.

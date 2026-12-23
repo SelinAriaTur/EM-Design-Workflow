@@ -2351,7 +2351,7 @@ def test_workflow_bundle_mission_brief_skills_and_refresh_flag(tmp_path: Path) -
     assert upd_silent.returncode == 0, upd_silent.stderr
     assert p12.read_text(encoding="utf-8") == "# local customization\n"
 
-    # H3: --refresh-workflow without --force preserves local edit and writes *.upstream.md sibling
+    # J4: --refresh-workflow without --force preserves local edit and writes under docs/workflow/_upstream/
     upd_ref_dry = subprocess.run(
         [
             sys.executable,
@@ -2369,7 +2369,7 @@ def test_workflow_bundle_mission_brief_skills_and_refresh_flag(tmp_path: Path) -
         check=False,
     )
     assert upd_ref_dry.returncode == 0, upd_ref_dry.stderr
-    assert "Modified (skip -> docs/workflow/prompts/1.2_compliance_matrix.upstream.md)" in upd_ref_dry.stdout
+    assert "Modified (skip -> docs/workflow/_upstream/prompts/1.2_compliance_matrix.md)" in upd_ref_dry.stdout
 
     upd_ref = subprocess.run(
         [
@@ -2388,8 +2388,20 @@ def test_workflow_bundle_mission_brief_skills_and_refresh_flag(tmp_path: Path) -
     )
     assert upd_ref.returncode == 0, upd_ref.stderr
     assert p12.read_text(encoding="utf-8") == "# local customization\n"
-    p12_up = target / "docs" / "workflow" / "prompts" / "1.2_compliance_matrix.upstream.md"
+    p12_up = target / "docs" / "workflow" / "_upstream" / "prompts" / "1.2_compliance_matrix.md"
     assert p12_up.is_file() and "# Prompt 1.2:" in p12_up.read_text(encoding="utf-8")
+    # Ensure docs/workflow/prompts/ has only ONE 1.2_*.md file (never shadowed by *.upstream.md)
+    assert len(list((target / "docs" / "workflow" / "prompts").glob("1.2_*.md"))) == 1
+
+    # status.py reports pending upstream prompt update
+    st_up = subprocess.run(
+        [sys.executable, "scripts/status.py"],
+        cwd=target,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert "1 upstream prompt update pending review" in st_up.stdout
 
     # --force WITHOUT --refresh-workflow is rejected
     bad_force = subprocess.run(
@@ -2411,7 +2423,7 @@ def test_workflow_bundle_mission_brief_skills_and_refresh_flag(tmp_path: Path) -
     )
     assert bad_force.returncode != 0
 
-    # --refresh-workflow WITH --force overwrites the local edit
+    # --refresh-workflow WITH --force overwrites the local edit and removes stale _upstream/ copy
     upd_force = subprocess.run(
         [
             sys.executable,
@@ -2430,6 +2442,7 @@ def test_workflow_bundle_mission_brief_skills_and_refresh_flag(tmp_path: Path) -
     )
     assert upd_force.returncode == 0, upd_force.stderr
     assert "# Prompt 1.2:" in p12.read_text(encoding="utf-8")
+    assert not p12_up.exists()
 
     # H4: zero .antigravity references in bootstrapped SKILL.md, DECISION_GATES.md, and docs/workflow/
     for check_file in (
@@ -2630,4 +2643,178 @@ def test_create_venv_runs_post_rename_and_excluded_from_git(
     assert all(not e["target_path"].startswith(".venv/") for e in lock_payload["scaffold_files"])
     tracked = subprocess.check_output(["git", "ls-files"], cwd=target, text=True)
     assert ".venv/" not in tracked
+
+
+def test_every_prompt_has_completion_step_and_walks_22_in_order(tmp_path: Path) -> None:
+    """J1 acceptance: Every split prompt file names its output and --complete command; executing them walks all 22 in order."""
+    import re
+    import shlex
+    import scripts.init_project as init_mod
+
+    target = tmp_path / "j1_walk_proj"
+    init_mod.bootstrap_project(
+        target=target,
+        project_name="J1_Walk",
+        material_ids=["vac_vacodur_49"],
+        standard_ids=[],
+        allow_dirty=True,
+    )
+
+    prompts_dir = target / "docs" / "workflow" / "prompts"
+    # Verify Prompts 1.1, 2.1, 2.2, 5.3, and 7.4 explicitly name their output paths inside prompt text
+    for pid, fname, expected_out in (
+        ("1.1", "1.1_mission_discovery.md", "docs/stage_outputs/1.1_mission_discovery.md"),
+        ("2.1", "2.1_material_discovery.md", "docs/stage_outputs/2.1_material_discovery.md"),
+        ("2.2", "2.2_material_topology_brief.md", "docs/stage_outputs/2.2_material_topology_brief.md"),
+        ("5.3", "5.3_gate5_audit.md", "docs/gate5_audit.md"),
+        ("7.4", "7.4_final_compliance_audit.md", "docs/gate7_audit.md"),
+    ):
+        txt = (prompts_dir / fname).read_text(encoding="utf-8")
+        assert expected_out in txt, f"Prompt {pid} missing output path {expected_out}"
+        assert f"status.py --complete {pid}" in txt, f"Prompt {pid} missing --complete {pid}"
+
+    # Verify AGENTS.md §5 mentions --complete
+    assert "status.py --complete" in (target / "AGENTS.md").read_text(encoding="utf-8")
+
+    # Walk all 22 prompts using each prompt file's own ## Completion Step command + prerequisite artifacts
+    sys.path.insert(0, str(target))
+    try:
+        seen: list[str] = []
+        # Make smoke test marker checkable without running real Gmsh/GetDP in this unit test
+        for _ in range(25):
+            st_json = json.loads(
+                subprocess.check_output([sys.executable, "scripts/status.py", "--json"], cwd=target, text=True)
+            )
+            pid = st_json["next_prompt_id"]
+            if pid is None:
+                break
+            seen.append(pid)
+            p_path = target / st_json["next_prompt_path"]
+            p_text = p_path.read_text(encoding="utf-8")
+            sec = p_text.split("## Completion Step", 1)[1]
+            # Extract the completion command from backticks
+            m = re.search(r"`(python3 scripts/status\.py [^`]+)`", sec)
+            assert m, f"Missing completion command in {p_path}"
+            cmd_tokens = shlex.split(m.group(1))
+            if pid == "1.1":
+                (target / "docs" / "mission_brief.md").write_text(
+                    "# Mission Brief\n- **Application & Duty Class:** EV axle\n", encoding="utf-8"
+                )
+            elif pid == "1.3":
+                bp = target / "docs" / "Baseline_Requirements_Master.md"
+                bp.write_text(
+                    bp.read_text(encoding="utf-8").replace(
+                        "Baseline v1 (Draft — Stage 1)", "Baseline v1 (Stage 1 Complete)"
+                    ),
+                    encoding="utf-8",
+                )
+            elif pid == "2.3":
+                bp = target / "docs" / "Baseline_Requirements_Master.md"
+                bp.write_text(
+                    bp.read_text(encoding="utf-8").replace(
+                        "Baseline v1 (Stage 1 Complete)", "Baseline v2 (Stage 2 Locked)"
+                    ),
+                    encoding="utf-8",
+                )
+            elif pid == "3.2":
+                cfg = json.loads(
+                    (target / "config" / "design_requirements.example.json").read_text(encoding="utf-8")
+                )
+                cfg["project_metadata"]["project_name"] = "J1_Custom_PMSM"
+                cfg["project_metadata"]["status"] = "FROZEN_BASE"
+                cfg["machine_topology"]["rotor_type"] = "ipm_v"
+                cfg["machine_topology"]["winding_type"] = "fractional_slot_concentrated"
+                cfg["regulatory_envelope"]["max_outer_diameter_m"] = 0.240
+                cfg["regulatory_envelope"]["stator_housing_radial_thickness_m"] = 0.012
+                cfg["regulatory_envelope"]["max_axial_length_m"] = 0.310
+                cfg["regulatory_envelope"]["max_active_mass_kg"] = 24.0
+                cfg["regulatory_envelope"]["base_speed_rpm"] = 5500.0
+                cfg["regulatory_envelope"]["max_operating_speed_rpm"] = 18000.0
+                cfg["regulatory_envelope"]["overspeed_factor"] = 1.25
+                cfg["regulatory_envelope"]["t_ambient_min_c"] = -40.0
+                cfg["regulatory_envelope"]["mechanical_airgap_min_m"] = 0.0008
+                cfg["regulatory_envelope"]["non_active_axial_allowance_m"] = 0.055
+                cfg["regulatory_envelope"]["operating_altitude_m"] = 2000.0
+                cfg["regulatory_envelope"]["banned_materials"] = ["beryllium", "cadmium"]
+                cfg["duty_cycle_and_objectives"]["continuous_active_power_w"] = 150000.0
+                cfg["duty_cycle_and_objectives"]["peak_regen_power_w"] = 280000.0
+                cfg["duty_cycle_and_objectives"]["peak_pulse_duration_s"] = 15.0
+                cfg["duty_cycle_and_objectives"]["mass_equivalence_kg_per_kw_loss"] = 0.8
+                cfg["duty_cycle_and_objectives"]["housing_mass_overhead_ratio"] = 0.5
+                cfg["duty_cycle_and_objectives"]["operating_points"] = [
+                    {"point_id": "OP1", "speed_rpm": 5000.0, "torque_nm": 250.0, "weight": 0.5, "mode": "drive"},
+                    {"point_id": "OP2", "speed_rpm": 12000.0, "torque_nm": 90.0, "weight": 0.35, "mode": "drive"},
+                    {"point_id": "OP3", "speed_rpm": 10000.0, "torque_nm": -150.0, "weight": 0.15, "mode": "regen"},
+                ]
+                cfg["electrical_operating_limits"]["v_dc_bus_nominal_v"] = 700.0
+                cfg["electrical_operating_limits"]["v_dc_bus_min_v"] = 560.0
+                cfg["electrical_operating_limits"]["v_dc_bus_max_v"] = 850.0
+                cfg["electrical_operating_limits"]["i_phase_max_arms"] = 580.0
+                cfg["electrical_operating_limits"]["i_phase_cont_arms"] = 300.0
+                cfg["electrical_operating_limits"]["f_switching_pwm_hz"] = 20000.0
+                cfg["electrical_operating_limits"]["pdiv_min_v_pk"] = 2200.0
+                cfg["electrical_operating_limits"]["peak_active_power_w"] = 300000.0
+                cfg["permanent_magnet"]["catalog_id"] = None
+                cfg["rotor_sleeve"] = None
+                cfg["open_parameters_for_sweep"] = []
+                cfg["winding_and_cooling"]["stator_bore_sleeve_thickness_m"] = 0.0
+                cfg["winding_and_cooling"]["coolant_inlet_temp_c"] = 55.0
+                cfg["winding_and_cooling"]["max_winding_hotspot_c"] = 180.0
+                cfg["winding_and_cooling"]["max_current_density_a_m2"] = 18000000.0
+                cfg["demagnetization_fault_cases"][0].update({"i_d_pk_a": -250.0, "i_q_pk_a": 700.0})
+                cfg["demagnetization_fault_cases"][1].update({"i_d_pk_a": -300.0, "i_q_pk_a": -680.0})
+                cfg["demagnetization_fault_cases"][2].update({"i_d_pk_a": -800.0, "i_q_pk_a": 0.0})
+                cfg["demagnetization_fault_cases"][7].update({"i_d_pk_a": -550.0, "i_q_pk_a": 500.0})
+                (target / "config" / "design_requirements.json").write_text(
+                    json.dumps(cfg, indent=2), encoding="utf-8"
+                )
+            elif pid == "4.2":
+                # Only run the marker check without needing native getdp in constrained environments
+                marker = target / "docs" / "workflow" / "smoke_status.json"
+                marker.parent.mkdir(parents=True, exist_ok=True)
+                marker.write_text(json.dumps({"passed": True, "status": "passed"}), encoding="utf-8")
+                # Check if tools exist; if not, stop cleanly after verifying we reached 4.2
+                chk_tools = st_json["checks"]["smoke"]["fea_tools_available"]
+                if not chk_tools:
+                    break
+                cmd_tokens = ["python3", "scripts/status.py", "--complete", "4.2"]
+            elif pid == "5.2":
+                (target / "docs" / "analytical_screening_results.md").write_text("# S5\n", encoding="utf-8")
+            elif pid == "6.3a":
+                (target / "docs" / "flux_map_lut.csv").write_text("id,iq\n", encoding="utf-8")
+            elif pid == "6.3b":
+                (target / "docs" / "fea_demag_audit_summary.md").write_text("# S6\n", encoding="utf-8")
+            elif pid == "7.3":
+                deliv = target / "docs" / "deliverables"
+                deliv.mkdir(parents=True, exist_ok=True)
+                (deliv / "design_report_v1.md").write_text("# Report\n", encoding="utf-8")
+                bp = target / "docs" / "Baseline_Requirements_Master.md"
+                bp.write_text(
+                    bp.read_text(encoding="utf-8").replace(
+                        "Baseline v2 (Stage 2 Locked)", "Baseline v3 (Design Freeze)"
+                    ),
+                    encoding="utf-8",
+                )
+
+            out_path = init_mod.PROMPT_OUTPUT_PATHS.get(pid)
+            if out_path and not (target / out_path).exists():
+                op = target / out_path
+                op.parent.mkdir(parents=True, exist_ok=True)
+                op.write_text("# stub\n", encoding="utf-8")
+
+            cmd_tokens[0] = sys.executable
+            subprocess.run(cmd_tokens, cwd=target, check=True, capture_output=True)
+
+        assert seen == [
+            "1.1", "1.2", "1.3",
+            "2.1", "2.2", "2.3",
+            "3.1", "3.2",
+            "4.1", "4.2",
+            "5.1", "5.2", "5.2b", "5.3",
+            "6.1", "6.2", "6.3a", "6.3b",
+            "7.1", "7.2", "7.3", "7.4",
+        ]
+    finally:
+        if str(target) in sys.path:
+            sys.path.remove(str(target))
 

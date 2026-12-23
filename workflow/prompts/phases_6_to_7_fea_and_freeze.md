@@ -122,5 +122,5 @@ Act as a strict regulatory and homologation auditor in a FRESH audit context (do
    - Material composition, heavy rare-earth, modulus/density, and cost-cap rules.
 2. Output a structured table covering EVERY Stage 1 Constraint ID:
    Constraint ID | Parameter Name | Achieved Value | Regulatory Limit | Status (PASS/FAIL) | Article Citation
-3. Confirm explicitly at the bottom: "Stage 1 Constraint IDs Reconciled: X / X (0 omitted)" and flag any ambiguity immediately with "HOMOLOGATION ATTENTION REQUIRED".
+3. Confirm explicitly at the bottom: "Stage 1 Constraint IDs Reconciled: X / X (0 omitted)" and flag any ambiguity immediately with "HOMOLOGATION ATTENTION REQUIRED". Save the reconciliation table to docs/gate7_audit.md.
 ```
