@@ -81,3 +81,26 @@ def test_datasheet_links_sha256_and_url_policy() -> None:
             assert isinstance(url, str) and url.startswith("https://"), (
                 f"{rel_path}: access={access!r} requires an https:// url, got {url!r}"
             )
+
+
+def test_inbox_pdfs_are_gitignored() -> None:
+    try:
+        inside = subprocess.run(
+            ["git", "rev-parse", "--is-inside-work-tree"],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except OSError:
+        pytest.skip("git executable unavailable")
+    if inside.returncode != 0 or inside.stdout.strip() != "true":
+        pytest.skip("Not inside a git checkout")
+
+    res = subprocess.run(
+        ["git", "check-ignore", "-q", "datasheets/inbox/sample.pdf"],
+        cwd=REPO_ROOT,
+        check=False,
+    )
+    assert res.returncode == 0, "Expected datasheets/inbox/sample.pdf to be gitignored"
+

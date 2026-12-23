@@ -24,7 +24,8 @@ Deterministic operational workflows for this radial-flux PM electric machine des
 - `docs/references/datasheets/` — Active selected supplier datasheets (gitignored).
 - `docs/references/assumptions/` — Agent-drafted, human-approved baseline interface specs (tagged `[Engineering Assumption — Gate 1]`, Git-tracked).
 - `docs/references/rejected/` — Superseded drafts and discarded material candidates (excluded from extraction and compliance audits; PDFs stay gitignored).
-- `docs/references/references_links.yaml` — Git-tracked provenance manifest recording `path`, `title`, `issuer`, `url`, `access`, `retrieved_on`, `revision`, and `sha256` for every PDF under `docs/references/`. Update whenever adding, replacing, or moving a PDF, and verify with `python3 -m pytest tests/test_references_links.py -v`.
+- `docs/references/inbox/` — Drop-in staging folder for incoming PDFs (gitignored); run `python3 scripts/ingest_references.py` to verify, rename, file, and record them.
+- `docs/references/references_links.yaml` — Git-tracked provenance manifest recording `path`, `title`, `issuer`, `url`, `access`, `retrieved_on`, `revision`, and `sha256` for every PDF under `docs/references/`. Put any new PDF in `docs/references/inbox/` and run `python3 scripts/ingest_references.py`; use `--reject` to retire one.
 - **Independent Audits (Prompts 5.3 & 7.4):** Run Stage 5 physics Go/No-Go and Stage 7 final regulatory compliance audits in a **fresh-context review subagent** (no implementation chat history), reading strictly from active files in `docs/references/`, `config/`, `docs/Baseline_Requirements_Master.md`, and stage outputs.
 
 ## Modular Skills (Populated in Stage 7 under `.antigravity/skills/`)

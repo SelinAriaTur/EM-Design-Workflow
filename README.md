@@ -30,7 +30,7 @@ This repository packages that end-to-end engineering process into a repeatable, 
 
 ```mermaid
 flowchart LR
-    U["Upstream Library<br/>EM-Design-Workflow"] -- "Day-1 init_project.py --init-git<br/>(Pattern A; or Pattern B import)" --> Spec
+    U["Upstream Library<br/>EM-Design-Workflow"] -- "Day-1 init_project.py --init-git" --> Spec
 
     subgraph Spec["Stages 1–3: Spec, Corpus & Material Lock (Antigravity in Project Repo)"]
         S1["Stage 1<br/>Mission, Regs &<br/>Baseline Assumptions"] --> S2["Stage 2<br/>Materials & Topology<br/>(catalog.yaml + Datasheets)"]
@@ -80,30 +80,20 @@ flowchart LR
 git clone https://github.com/SelinAriaTur/EM-Design-Workflow.git
 cd EM-Design-Workflow
 
-# Install core validation dependencies (matches pyproject.toml)
+# Install core dependencies from pyproject.toml
 python3 -m venv .venv && source .venv/bin/activate
-pip install pydantic pyyaml numpy scipy matplotlib pytest
+pip install -e .
 
-# Optional full multi-physics / FEA / CAD / PDF extras (matches pyproject.toml [fea,opt,cad,report]):
-# pip install gmsh meshio pymoo ezdxf reportlab
+# Optional full multi-physics / FEA / CAD / PDF extras:
+# pip install -e ".[all]"
 
 # Check your Python + Apple Silicon ARM64 FEA toolchain readiness
 python3 scripts/check_toolchain.py
-
-# Validate all digitized SI material curves and run tests
-# (Supplier PDFs are not stored in the repo; download them from datasheets/datasheet_links.yaml.
-#  Missing PDFs emit warnings with their download URLs; present PDFs are SHA-256 checked,
-#  and --strict-hashes turns any SHA-256 mismatch into a hard error.)
-python3 scripts/validate_materials.py
-python3 -m pytest -m "not slow" -v
-python3 -m pytest templates/project_scaffold/tests -v
-# Optional full end-to-end suite (includes fresh-clone & bootstrap checks):
-# python3 -m pytest -v
 ```
 
-### Step 2: Bootstrap Your Downstream Design Repository (Day 1 — Pattern A)
+### Step 2: Bootstrap Your Downstream Design Repository (Day 1)
 
-Create your standalone motor design repository up front using [`scripts/init_project.py`](scripts/init_project.py) so Stages 1–7 all run in one Antigravity workspace. *(Alternative — Pattern B: gather initial Stage 1 research in a standalone staging folder such as `../<Project>_Research/`, then bootstrap the repo **before Prompt 1.3** and let the agent import collected files into `docs/references/{regulations,datasheets,assumptions,rejected}/`, recording PDFs in `docs/references/references_links.yaml`.)*
+Create your standalone motor design repository up front using [`scripts/init_project.py`](scripts/init_project.py) so Stages 1–7 all run in one Antigravity workspace. Drop any new PDF into `docs/references/inbox/` and run `python3 scripts/ingest_references.py` to file it and update `docs/references/references_links.yaml`.
 
 *(Note: `init_project.py` requires a clean upstream tree — no modified tracked files or untracked files under bootstrap-input paths — unless you pass `--allow-dirty`.)*
 
@@ -134,7 +124,7 @@ python3 scripts/init_project.py \
 This creates `../my-radial-pmsm` with:
 * Full Python multi-physics scaffold (`src/config_loader.py`, `src/config_adapters.py`, `src/sizing/`, `src/thermal/`, `src/mechanics/`, `src/fea/`, `src/cad/`, `src/postproc/`, `tests/`)
 * Pre-populated templates & gates: `docs/Baseline_Requirements_Master.md`, `docs/Design_Deliverables_Report_Template.md`, `docs/DECISION_GATES.md`, and `config/design_requirements.schema.json`
-* Reference corpus folders (`.gitkeep`-preserved), assumption specs, and provenance manifest `docs/references/references_links.yaml` are Git-tracked under `docs/references/{regulations,datasheets,assumptions,rejected}/` (third-party PDFs stay local and gitignored)
+* Reference corpus folders (`.gitkeep`-preserved), assumption specs, and provenance manifest `docs/references/references_links.yaml` are Git-tracked under `docs/references/{regulations,datasheets,assumptions,rejected,inbox}/` (third-party PDFs stay local and gitignored; drop new PDFs into `docs/references/inbox/` and run `python3 scripts/ingest_references.py`)
 * Local agent guardrails (`AGENTS.md`, `SKILL.md`, `.antigravity/`)
 * `.gitignore` keeping Python caches, virtualenvs, solver scratch files, and local third-party PDFs under `docs/references/` out of Git history
 * `library_lock.json` recording the exact `EM-Design-Workflow` Git commit SHA, file SHA-256 checksums, and official download URLs/access metadata for locked PDFs
@@ -155,7 +145,7 @@ python3 scripts/init_project.py \
   --materials vac_vacodur_49 arnold_recoma_35e toray_t1000g dow_dowtherm_sr1_50pct
 ```
 
-*(Note: `--update-materials` carries over prior `--materials` / `--standards` selections unless that flag itself or `--clear` is passed, preventing accidental drops or wipes. It moves locked PDFs within `docs/references/` (to `datasheets/`, `regulations/`, or `rejected/`) and syncs `docs/references/references_links.yaml` without overwriting `docs/Baseline_Requirements_Master.md`, `config/design_requirements.json`, `src/`, or `tests/`. Projects bootstrapped before v2.3 (2026-12-22) kept locked PDFs flat under `docs/references/`; `--update-materials` moves those into `docs/references/datasheets/` (or `regulations/`), so update citation paths afterwards. PDFs not listed in `library_lock.json` — e.g. regulations added by hand flat in `docs/references/` — are not moved or recorded automatically; move them into `docs/references/regulations/` or `docs/references/datasheets/` and add entries to `docs/references/references_links.yaml`. `--update-materials` also does not update scaffold files: projects bootstrapped before v2.3 (2026-12-22) should copy `tests/test_references_links.py`, the `docs/references/references_links.yaml` header, the split Gate 3 tests in `tests/test_config_loader.py`, the updated `AGENTS.md`/`SKILL.md`, and the scaffold `pyproject.toml` (`jsonschema`) from `templates/project_scaffold/`.)*
+*(Note: `--update-materials` carries over prior `--materials` / `--standards` selections unless that flag itself or `--clear` is passed, preventing accidental drops or wipes. It moves locked PDFs within `docs/references/` (to `datasheets/`, `regulations/`, or `rejected/`) and syncs `docs/references/references_links.yaml` without overwriting `docs/Baseline_Requirements_Master.md`, `config/design_requirements.json`, `src/`, or `tests/`. For older projects, see [Migrating projects bootstrapped before v2.3](#migrating-projects-bootstrapped-before-v23).)*
 
 * **Stage 3 (Prompts 3.1–3.2 → Gate 3):** Populate Section 6 faults, write & validate `config/design_requirements.json` (Schema v2.3) directly against `config/design_requirements.schema.json` and `src/config_loader.py`, run `pytest -v` (runs Pydantic validation on `config/design_requirements.json` and, once `jsonschema` is installed from the project's `pyproject.toml`, Draft 2020-12 JSON Schema validation against `config/design_requirements.schema.json` — skipping explicitly before Gate 3 or if `jsonschema` is not yet installed), and commit your **Gate 3** baseline:
 
@@ -169,6 +159,13 @@ git add . && git commit -m "Gate 3: Freeze baseline requirements and pinned mate
 
 With **Agent-Assisted / Plan Review** policy active in `../my-radial-pmsm`, continue directly from **Stage 4** in [`workflow/playbook/EM_Design_Workflow_Master.md`](workflow/playbook/EM_Design_Workflow_Master.md). Independent Stage 5 (**Prompt 5.3**) and Stage 7 (**Prompt 7.4**) audits run in **fresh-context review subagents** with zero implementation chat history.
 
+### Migrating projects bootstrapped before v2.3
+
+Projects bootstrapped before v2.3 (2026-12-22) kept locked PDFs flat under `docs/references/`:
+* `--update-materials` moves locked flat PDFs into `docs/references/datasheets/` or `docs/references/regulations/` (deleting identical duplicates or moving different-SHA copies to `docs/references/rejected/`), so update citation paths afterwards.
+* PDFs not listed in `library_lock.json` (e.g., regulations added by hand flat in `docs/references/`) are not moved or recorded automatically; drop them into `docs/references/inbox/` and run `python3 scripts/ingest_references.py` (or move them into `regulations/` / `datasheets/` and update `references_links.yaml`).
+* `--update-materials` does not update scaffold files: copy `scripts/ingest_references.py`, `src/reference_utils.py`, `tests/test_ingest_references.py`, `tests/test_references_links.py`, the `docs/references/references_links.yaml` header, the split Gate 3 tests in `tests/test_config_loader.py`, the updated `AGENTS.md`/`SKILL.md`, and the scaffold `pyproject.toml` (`jsonschema`) from `templates/project_scaffold/`.
+
 ---
 
 ## Repository Structure
@@ -180,10 +177,10 @@ With **Agent-Assisted / Plan Review** policy active in `../my-radial-pmsm`, cont
 | [`workflow/prompts/`](workflow/prompts/README.md) | Standalone, versioned copy-paste prompt library (22 prompts across Stages 1–7). |
 | [`workflow/checklists/DECISION_GATES.md`](workflow/checklists/DECISION_GATES.md) | Formal Gate 1–7 engineering review checklists and pass/fail criteria. |
 | [`workflow/guides/`](workflow/guides/) | Deep-dive engineering guides: [fundamentals of radial-flux PM machine design](workflow/guides/Fundamentals_of_High_Performance_Radial_Flux_PM_Machine_Design.md), [high-performance EM design](workflow/guides/High_Performance_Electric_Machine_Design_Guide.md), [Halbach SPM rotors](workflow/guides/Halbach_Surface_PM_Rotor_design_guide.md), [high-performance materials](workflow/guides/high_performance_materials.md), and [open-source Python toolchain](workflow/guides/open_source_python_toolchain.md). |
-| [`datasheets/`](datasheets/) | Manufacturer datasheet link manifest ([`datasheet_links.yaml`](datasheets/datasheet_links.yaml)) and subsystem directories (`laminations/`, `magnets/`, `conductors/`, `insulation/`, `sleeves/`, `thermal_and_cooling/`, `mechanical_and_ancillaries/`, `power_electronics/`) for locally downloaded, gitignored supplier PDFs. |
+| [`datasheets/`](datasheets/) | Manufacturer datasheet link manifest ([`datasheet_links.yaml`](datasheets/datasheet_links.yaml)), drop-in `inbox/`, and subsystem directories (`laminations/`, `magnets/`, `conductors/`, `insulation/`, `sleeves/`, `thermal_and_cooling/`, `mechanical_and_ancillaries/`, `power_electronics/`) for locally downloaded, gitignored supplier PDFs. |
 | [`data/materials/`](data/materials/catalog.yaml) | Digitized SI material curves (`.csv`) + `catalog.yaml` provenance registry linking every CSV to its source PDF (also tracks `status: wanted` target materials). |
 | [`standards_and_regs/`](standards_and_regs/) | Place local technical regulations and compliance PDFs here (gitignored). |
-| [`scripts/`](scripts/) | Maintenance & bootstrap CLIs: [`init_project.py`](scripts/init_project.py), [`validate_materials.py`](scripts/validate_materials.py), [`check_toolchain.py`](scripts/check_toolchain.py), and [`fresh_clone_check.py`](scripts/fresh_clone_check.py). |
+| [`scripts/`](scripts/) | Maintenance & bootstrap CLIs: [`init_project.py`](scripts/init_project.py), [`add_datasheet.py`](scripts/add_datasheet.py), [`validate_materials.py`](scripts/validate_materials.py), [`check_toolchain.py`](scripts/check_toolchain.py), and [`fresh_clone_check.py`](scripts/fresh_clone_check.py). |
 | [`templates/`](templates/) | JSON Schema v2.3 ([`design_requirements.schema.json`](templates/design_requirements.schema.json)), document templates, and the full downstream [`project_scaffold/`](templates/project_scaffold/). |
 
 IDs such as `DEC-029` refer to the maintainer's decision log, which is not published, and are kept for traceability.
@@ -210,9 +207,17 @@ Run `python3 scripts/init_project.py --list-catalog` to inspect all registered m
 
 ## Contributing New Materials or Workflow Improvements
 
-1. Save local supplier PDFs under the matching subsystem folder in `datasheets/` using `<Supplier>_<Grade-or-Product>_<KeySpec>.pdf` (they remain local and gitignored; never `git add -f` a PDF) and register `url`, `access`, `url_checked_on`, `sha256`, and `online_matches_local` in [`datasheets/datasheet_links.yaml`](datasheets/datasheet_links.yaml).
+1. Drop local supplier PDFs into `datasheets/inbox/` and run `python3 scripts/add_datasheet.py` (pass `--id <catalog_id>` for a `status: wanted` entry, or `--category <subsystem> --supplier ... --product ... --keyspec ... --url ... --access ...` for a new one). The script validates `%PDF-` magic bytes, SHA-256 uniqueness, and flat filename uniqueness, moves the PDF to `datasheets/<category>/<Supplier>_<Grade-or-Product>_<KeySpec>.pdf`, updates [`datasheets/datasheet_links.yaml`](datasheets/datasheet_links.yaml) and [`data/materials/catalog.yaml`](data/materials/catalog.yaml) without writing `si_properties`/`curves`, and runs `scripts/validate_materials.py` (never `git add -f` a PDF).
 2. Store digitized curves in `data/materials/` in **raw SI units** (never extrapolated beyond datasheet bounds; only from `public_direct` or `public_page` sources) and register them in [`data/materials/catalog.yaml`](data/materials/catalog.yaml).
-3. Run `python3 scripts/validate_materials.py --strict-hashes`, `python3 -m pytest -m "not slow" -v`, and `python3 -m pytest templates/project_scaffold/tests -v` (when modifying scaffold code) to confirm all physical invariants pass before opening a pull request.
+3. Validate the library and test suites before opening a pull request *(supplier PDFs stay local; missing PDFs warn with their download URLs, and `--strict-hashes` turns any SHA-256 mismatch into a hard error)*:
+
+```bash
+python3 scripts/validate_materials.py --strict-hashes
+python3 -m pytest -m "not slow" -v
+python3 -m pytest templates/project_scaffold/tests -v
+# Optional full end-to-end suite (includes fresh-clone & bootstrap checks):
+# python3 -m pytest -v
+```
 
 ---
 

@@ -5,14 +5,14 @@ Use this checklist at every phase boundary for **radial-flux permanent magnet sy
 ---
 
 ## Gate 1 — Freeze Regulatory, Mission & Operating Envelope (End of Stage 1)
-- [ ] Project repo bootstrapped on Day 1 via `scripts/init_project.py` (or Pattern B staging folder imported into `docs/references/{regulations,datasheets,assumptions,rejected}/` **before Prompt 1.3**).
+- [ ] Project repo bootstrapped on Day 1 via `scripts/init_project.py`.
 - [ ] Primary authoritative PDFs collected (checking `EM-Design-Workflow/standards_and_regs/` first) into `docs/references/regulations/`, and any missing proprietary interface specs (e.g., RESS/battery, inverter, duty cycle) drafted as `[Engineering Assumption — Gate 1]` docs in `docs/references/assumptions/` and reviewed by human.
 - [ ] Regulatory Compliance Matrix extracted with exact `filename + article/section + page` citations (zero extrapolated values).
 - [ ] Inverter–machine interface bounds captured: `base_speed_rpm`, `max_operating_speed_rpm`, `overspeed_factor`, `t_ambient_min_c` (and optional hot `t_ambient_max_c`), `V_dc_min` sag floor, `V_dc_nom`, `V_dc_max`, and forbidden fluids/materials.
 - [ ] Package envelope separated from housing: `max_outer_diameter_m` and `stator_housing_radial_thickness_m` recorded.
 - [ ] Mission duty cycle captured: `continuous_active_power_w`, `peak_regen_power_w`, `peak_pulse_duration_s`, weighted `operating_points` (`sum(weight) == 1.0`), and `mass_equivalence_kg_per_kw_loss`.
 - [ ] All Gate 1 `NOT DEFINED IN SOURCES` gaps from Prompt 1.1/1.3 closed in `docs/Baseline_Requirements_Master.md` (v1) (either citation-backed from active specs or explicitly tagged `[Engineering Assumption — Gate 1]`); internal engineering choices (`ucg_safe_state`, phase count, cooling architecture, topology, sensor) parked in Appendix A for Gate 2.
-- [ ] Superseded drafts moved to `docs/references/rejected/`; folders (`.gitkeep`), assumption specs, and `docs/references/references_links.yaml` are Git-tracked while third-party PDFs stay local (gitignored) and recorded in `references_links.yaml` (`pytest tests/test_references_links.py` passing).
+- [ ] Superseded drafts retired via `python3 scripts/ingest_references.py --reject <path>`; folders (`.gitkeep`), assumption specs, and `docs/references/references_links.yaml` are Git-tracked while third-party PDFs stay local (gitignored) and recorded in `references_links.yaml` (`pytest tests/test_references_links.py` passing).
 
 ## Gate 2 — Lock Materials, Rotor Hub/Shaft, Phase/Connection, Inverter Interface & Radial-Flux Topology (End of Stage 2)
 - [ ] Checked `EM-Design-Workflow/data/materials/catalog.yaml` first; missing datasheets sourced into `docs/references/datasheets/` (and reusable public PDFs cataloged upstream).

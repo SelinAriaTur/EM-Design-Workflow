@@ -23,6 +23,16 @@ LINKS_PATH = REPO_ROOT / "datasheets" / "datasheet_links.yaml"
 VALID_ACCESS_MODES = frozenset(
     {"public_direct", "public_page", "registration", "on_request", "unknown"}
 )
+CATALOG_CATEGORIES = (
+    "laminations",
+    "magnets",
+    "conductors",
+    "insulation",
+    "sleeves",
+    "thermal_and_cooling",
+    "mechanical_and_ancillaries",
+    "power_electronics",
+)
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 
 
@@ -204,6 +214,34 @@ def validate_pdfs_and_links(
         rel_supp = entry.get("supplemental_pdf")
         if rel_supp:
             cited_by_pdf[rel_supp].append(f"{section}:{entry_id}:supplemental_pdf")
+        if section.startswith("materials."):
+            category = section.split(".", 1)[1]
+            expected_parent = f"datasheets/{category}"
+            for field_name, rel_pdf in (
+                ("source_pdf", rel_src),
+                ("supplemental_pdf", rel_supp),
+            ):
+                if rel_pdf and Path(rel_pdf).parent.as_posix() != expected_parent:
+                    errors.append(
+                        f"[{section}:{entry_id}] {field_name} {rel_pdf!r} must be under '{expected_parent}/'."
+                    )
+
+    pdfs_by_name: dict[str, set[str]] = defaultdict(set)
+    for rel_pdf in set(cited_by_pdf) | set(links_by_path):
+        if rel_pdf.startswith("datasheets/") and rel_pdf.lower().endswith(".pdf"):
+            pdfs_by_name[Path(rel_pdf).name.lower()].add(rel_pdf)
+    datasheets_dir = repo_root / "datasheets"
+    if datasheets_dir.is_dir():
+        for disk_pdf in sorted(datasheets_dir.rglob("*.pdf")):
+            if disk_pdf.is_file():
+                rel_disk = disk_pdf.relative_to(repo_root).as_posix()
+                pdfs_by_name[disk_pdf.name.lower()].add(rel_disk)
+    for _, rels in sorted(pdfs_by_name.items()):
+        if len(rels) > 1:
+            sample_name = Path(next(iter(rels))).name
+            errors.append(
+                f"Duplicate PDF filename {sample_name!r} under datasheets/: {', '.join(sorted(rels))}."
+            )
 
     for rel_pdf, refs in sorted(cited_by_pdf.items()):
         if rel_pdf not in links_by_path:

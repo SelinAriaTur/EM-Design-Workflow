@@ -16,13 +16,13 @@ Act as a principal electric powertrain engineer supporting an experienced machin
 - Known Packaging, Ambient & Cooling Constraints: <e.g., max OD ___ mm, max length ___ mm, mass cap ___ kg, t_ambient_min ___ degC, altitude ___ m, coolant ___>
 
 Use live web search to deliver three concise, actionable outputs:
-1. Primary Standards & Regulatory PDF Acquisition List (for Stage 1 Step 3 collection into docs/references/regulations/):
+1. Primary Standards & Regulatory PDF Acquisition List (for Stage 1 Step 3 collection into docs/references/inbox/):
    - Table of exact official document titles, standard/regulation IDs, latest editions, public download links where available, and search queries covering: (a) sector/homologation rules, (b) HV insulation & SiC/PWM PDIV (e.g., IEC 60034-18-41, IEC 60664-1), (c) cooling/hazardous-material restrictions, and (d) overspeed containment & mechanical safety. Flag paywalled/licensed docs requiring manual download.
 2. Application-Specific Quantitative Boundary Estimates (raw SI units alongside practical equivalents):
    - Realistic mission-specific bounds and benchmarks for: speed envelope (base, max, overspeed factor), low-SOC DC-bus sag floor (v_dc_bus_min_v) vs. SVPWM modulation ceiling, cold-soak floor (t_ambient_min_c), operating_altitude_m, housing/cooling-jacket radial allowance (stator_housing_radial_thickness_m) inside package OD, non_active_axial_allowance_m, mechanical_airgap_min_m, representative weighted mission duty-cycle operating points (drive & regen summing to 1.0), and vehicle-level mass_equivalence_kg_per_kw_loss & housing_mass_overhead_ratio.
 3. Pre-Gate 1 Open-Decisions & Missing-Inputs Table:
    - Separate external/regulatory PDF-sourced hard limits from internal engineering decisions (UCG safe-state strategy, phase count, cooling architecture, sensor/position feedback) and flag any missing customer/vehicle inputs to resolve before Gate 1 (noting which can be drafted as [Engineering Assumption — Gate 1] baseline specs under docs/references/assumptions/).
-   - Record every added, replaced, or moved PDF (including to docs/references/rejected/) in docs/references/references_links.yaml (path, title, issuer, url, access, retrieved_on, revision, sha256) and verify with pytest tests/test_references_links.py.
+   - Put any new PDF in docs/references/inbox/ and run `python3 scripts/ingest_references.py`; use `--reject` to retire one.
 ```
 
 ```text
@@ -45,7 +45,7 @@ You must explicitly verify and extract requirements regarding:
 6. Thermal cooling medium bans (e.g., phase-change cooling, fluorinated fluids), maximum inlet fluid temperatures, and cold-soak minimum ambient temperature (t_ambient_min_c).
 7. Maximum active/total mass, mass declaration tolerance (±%), maximum axial length, non_active_axial_allowance_m, package outer diameter (and cooling jacket/housing radial allowance), mechanical_airgap_min_m, continuous/peak drive & regen power, mission duty-cycle points, mass_equivalence_kg_per_kw_loss, and housing_mass_overhead_ratio.
 
-Do not extrapolate or invent values. Tag items sourced from baseline assumption files as [Engineering Assumption — Gate 1]. If a parameter is unspecified in the active sources, mark it explicitly as "NOT DEFINED IN SOURCES". Verify docs/references/references_links.yaml covers every PDF under docs/references/ (update it if any PDF was added, replaced, or moved to rejected/) and run pytest tests/test_references_links.py.
+Do not extrapolate or invent values. Tag items sourced from baseline assumption files as [Engineering Assumption — Gate 1]. If a parameter is unspecified in the active sources, mark it explicitly as "NOT DEFINED IN SOURCES". Put any new PDF in docs/references/inbox/ and run `python3 scripts/ingest_references.py`; use `--reject` to retire one.
 ```
 
 ```text
@@ -66,7 +66,7 @@ Structure the document as follows:
 7. Design Freeze Summary (Stage 7 - Baseline v3): Placeholder heading only — "[Reserved for Stage 7 / Gate 7 freeze]".
 Appendix A. Open Design Parameters for Stage 2: Explicitly list all unconstrained radial-flux parameters requiring topology trade-offs and material selection at Gate 2.
 
-Do not extrapolate values. Ensure every quantitative constraint contains its exact filename + article/section + page citation, and confirm docs/references/references_links.yaml records every active and rejected PDF (path, title, issuer, url, access, retrieved_on, revision, sha256) with pytest tests/test_references_links.py passing.
+Do not extrapolate values. Ensure every quantitative constraint contains its exact filename + article/section + page citation. Put any new PDF in docs/references/inbox/ and run `python3 scripts/ingest_references.py`; use `--reject` to retire one.
 ```
 
 ---
@@ -79,7 +79,7 @@ Act as a senior materials and electric machine engineer. We already maintain a c
 
 [STAGE 1 CONSTRAINTS & CATALOG-GAP INPUT — FILL BEFORE RUNNING]
 - Locked Stage 1 Constraints: <banned_materials, min_steel_lamination_thickness_m, t_ambient_min_c .. T_max, V_dc_max / PDIV, cooling restrictions, speed / tip-speed class>
-- Already Covered in EM-Design-Workflow/data/materials/catalog.yaml: <e.g., VACODUR 49, VACOFLUX 48, JFE 10JNEX900/10JNHF600/20JNHF1300/20JNEH1200, Tata NO10/NO20, thyssenkrupp 020-130Y320, Aperam AFK502R, Arnold RECOMA 35E & N42EH, Torayca T1000G/T1100G, Inconel 718, Pack RUPALIT, Elektrisola, Essex HVWW, Kapton CR, Nomex 410, DOWTHERM SR-1, Castrol ON DC15, MIDEL 7131, LOCTITE EA 9497, Araldite 2014-2, SKF Hybrid Bearings, 17-4 PH, Al 6061/7075, Infineon/Wolfspeed 1200/1700 V SiC>
+- Already Covered in EM-Design-Workflow/data/materials/catalog.yaml: run `python3 ../EM-Design-Workflow/scripts/init_project.py --list-catalog` and treat its output as the covered set
 - Specific Catalog Gaps to Fill: <e.g., >1 kHz Co-Fe core loss, higher-HcJ GBD NdFeB, BMI/epoxy laminate coupon knockdown & cure_temp_c, alternative coolant, specific SiC module R_th/SOA>
 
 Using live web search, provide gap-filling candidate options, missing technical parameters, and exact official PDF datasheet search queries across all 6 subsystem categories (omitting textbook comparisons of grades already listed as covered above):
@@ -90,7 +90,7 @@ Using live web search, provide gap-filling candidate options, missing technical 
 5. Conductors, Insulation (PDIV) & Magnet Bonding Adhesives: Strand/bar sizing, net k_cu, corona/PDIV endurance under dV/dt, and high-Tg adhesive lap-shear retention at t_ambient_min_c and T_max.
 6. Coolants & Power Electronics (SiC/IGBT): Temperature-tabulated fluid properties (density, cp, dynamic viscosity, thermal conductivity) + bulk boiling & wall-film coking limits, plus candidate inverter module R_DS,on(Tj), E_sw(V,I), R_th_jc/R_th_cf, and short-circuit SOA.
 
-Whenever adding, replacing, or moving any datasheet PDF (including to docs/references/rejected/), update docs/references/references_links.yaml (path, title, issuer, url, access, retrieved_on, revision, sha256) and verify with pytest tests/test_references_links.py.
+Put any new PDF in docs/references/inbox/ and run `python3 scripts/ingest_references.py`; use `--reject` to retire one.
 ```
 
 ```text
@@ -115,7 +115,7 @@ Evaluate regulatory legality, DC-link capacitor mass savings via interleaved PWM
 6. Winding, Conductor, Insulation (PDIV) & Cooling Trade-Off: Compacted Litz vs. Hairpin vs. Stranded
 Evaluate coils_per_slot_layers (1 vs. 2), net k_cu (after slot liner, separator, wedge, cooling channel), high-frequency k_AC = R_AC / R_DC, end-winding overhang vs. stack length budget, SiC dV/dt PDIV margin, stator bore oil-containment sleeve (if direct oil), and cooling architecture (jacket vs. end-winding spray vs. direct in-slot oil) allowable current density, bulk/wall-film temperature limits, and hotspot margin.
 
-Conclude with a clear Primary Recommendation and Fallback Recommendation. Support every claim with an explicit citation. Ensure docs/references/references_links.yaml is up to date for every datasheet PDF added, replaced, or moved (including to docs/references/rejected/) and run pytest tests/test_references_links.py.
+Conclude with a clear Primary Recommendation and Fallback Recommendation. Support every claim with an explicit citation. Put any new PDF in docs/references/inbox/ and run `python3 scripts/ingest_references.py`; use `--reject` to retire one.
 ```
 
 ```text
@@ -132,7 +132,7 @@ Include:
 7. Locked Winding, Conductor, Insulation & Cooling Architecture: conductor_type, winding_connection, coils_per_slot_layers (1 or 2), parallel_paths_max, strand_or_bar_height_m, slot_liner_thickness_m, phase_separator_thickness_m, wedge_height_m, packing_efficiency_max, end_winding_overhang_est_m, max_current_density_a_m2, max_peak_current_density_a_m2, in_slot_cooling_area_fraction, stator_bore_sleeve_thickness_m, cooling_method, coolant_type, coolant_inlet_temp_c, coolant_flow_rate_m3_s, coolant_specific_heat_j_kgk, coolant_density_kg_m3, coolant_max_bulk_temp_c, coolant_max_wall_film_temp_c, insulation_temp_class_c, max_winding_hotspot_c, max_bearing_temp_c, and max_adhesive_tg_c.
 8. Traceable Citations: Exact datasheet page/table citations for every value.
 
-Every number must be citation-backed and in raw SI units. Update docs/references/references_links.yaml (path, title, issuer, url, access, retrieved_on, revision, sha256) for any PDF added, replaced, or moved to docs/references/rejected/, and verify with pytest tests/test_references_links.py. Do not output conversational filler.
+Every number must be citation-backed and in raw SI units. Put any new PDF in docs/references/inbox/ and run `python3 scripts/ingest_references.py`; use `--reject` to retire one. Do not output conversational filler.
 ```
 
 ---

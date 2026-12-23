@@ -368,3 +368,42 @@ def test_wanted_catalog_entries_pass_without_links_and_reject_props_or_pdfs(
             bad_cat, repo_root=tmp_path, links_path=links
         )
         assert any(expected_substr in e for e in errs), (bad_fields, errs)
+
+
+def test_wrong_category_folder_rejected_for_source_and_supplemental(tmp_path: Path) -> None:
+    wrong_src = "datasheets/magnets/Sample.pdf"
+    wrong_supp = "datasheets/sleeves/Sample_Supp.pdf"
+    sha_src = _make_pdf(tmp_path / wrong_src)
+    sha_supp = _make_pdf(tmp_path / wrong_supp, b"%PDF-1.4\n" + b"3" * 2048)
+
+    catalog = _sample_catalog(wrong_src, supplemental_pdf=wrong_supp)
+    links = _write_yaml(
+        tmp_path / "links.yaml",
+        [_sample_link(wrong_src, sha_src), _sample_link(wrong_supp, sha_supp)],
+    )
+    errors, _, _, _, _ = vm.validate_pdfs_and_links(catalog, repo_root=tmp_path, links_path=links)
+    assert any("source_pdf" in e and "datasheets/laminations/" in e for e in errors), errors
+    assert any("supplemental_pdf" in e and "datasheets/laminations/" in e for e in errors), errors
+
+
+def test_duplicate_pdf_filename_under_datasheets_rejected(tmp_path: Path) -> None:
+    src_a = "datasheets/laminations/Shared.pdf"
+    src_b = "datasheets/magnets/Shared.pdf"
+    sha_a = _make_pdf(tmp_path / src_a, b"%PDF-1.4\n" + b"a" * 2048)
+    sha_b = _make_pdf(tmp_path / src_b, b"%PDF-1.4\n" + b"b" * 2048)
+
+    catalog = {
+        "schema_version": "1.0",
+        "materials": {
+            "laminations": [{"id": "lam_a", "source_pdf": src_a}],
+            "magnets": [{"id": "mag_b", "source_pdf": src_b}],
+        },
+        "standards_and_regs": [],
+    }
+    links = _write_yaml(
+        tmp_path / "links.yaml",
+        [_sample_link(src_a, sha_a), _sample_link(src_b, sha_b)],
+    )
+    errors, _, _, _, _ = vm.validate_pdfs_and_links(catalog, repo_root=tmp_path, links_path=links)
+    assert any("Duplicate PDF filename 'Shared.pdf'" in e for e in errors), errors
+

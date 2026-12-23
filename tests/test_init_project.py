@@ -841,9 +841,11 @@ def test_day1_empty_bootstrap_and_update_materials(tmp_path: Path) -> None:
         check=False,
     )
     assert boot.returncode == 0, boot.stderr
-    for sub in ("regulations", "datasheets", "assumptions", "rejected"):
+    for sub in ("regulations", "datasheets", "assumptions", "rejected", "inbox"):
         assert (target / "docs" / "references" / sub).is_dir()
         assert (target / "docs" / "references" / sub / ".gitkeep").is_file()
+    assert (target / "scripts" / "ingest_references.py").is_file()
+    assert (target / "src" / "reference_utils.py").is_file()
     assert (target / "config" / "design_requirements.schema.json").is_file()
 
     orig_lock = json.loads((target / "library_lock.json").read_text(encoding="utf-8"))
@@ -2126,3 +2128,62 @@ def test_update_materials_no_prune_migrates_flat_pdfs_and_records_kept_pdfs(tmp_
         check=False,
     )
     assert chk_kept.returncode == 0, chk_kept.stdout + "\n" + chk_kept.stderr
+
+
+def test_resolve_copy_plan_skips_same_source_and_raises_on_filename_collision(
+    tmp_path: Path, monkeypatch
+) -> None:
+    import scripts.init_project as init_mod
+
+    lam_pdf = tmp_path / "datasheets" / "laminations" / "Dup.pdf"
+    mag_pdf = tmp_path / "datasheets" / "magnets" / "Dup.pdf"
+    lam_pdf.parent.mkdir(parents=True, exist_ok=True)
+    mag_pdf.parent.mkdir(parents=True, exist_ok=True)
+    lam_pdf.write_bytes(b"%PDF-1.4\n%lam\n" + b"1" * 100)
+    mag_pdf.write_bytes(b"%PDF-1.4\n%mag\n" + b"2" * 100)
+    monkeypatch.setattr(init_mod, "REPO_ROOT", tmp_path)
+
+    # Same source PDF cited by two materials -> deduplicated cleanly
+    mats_same = {
+        "m1": {"source_pdf": "datasheets/laminations/Dup.pdf", "curves": {}},
+        "m2": {"source_pdf": "datasheets/laminations/Dup.pdf", "curves": {}},
+    }
+    plan_same, _ = init_mod._resolve_copy_plan(["m1", "m2"], [], mats_same, {}, {})
+    assert len(plan_same) == 1
+
+    # Different source PDFs sharing the same filename -> raises ValueError instead of silent drop
+    mats_collide = {
+        "m1": {"source_pdf": "datasheets/laminations/Dup.pdf", "curves": {}},
+        "m2": {"source_pdf": "datasheets/magnets/Dup.pdf", "curves": {}},
+    }
+    with pytest.raises(ValueError, match="Target filename collision"):
+        init_mod._resolve_copy_plan(["m1", "m2"], [], mats_collide, {}, {})
+
+
+def test_bootstrap_gitignores_inbox_pdfs(tmp_path: Path) -> None:
+    target = tmp_path / "inbox_ignore_proj"
+    res = subprocess.run(
+        [
+            sys.executable,
+            str(INIT_SCRIPT),
+            "--target",
+            str(target),
+            "--project-name",
+            "Inbox_Ignore",
+            "--init-git",
+            "--allow-dirty",
+        ],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode == 0, res.stderr
+    assert (target / "docs" / "references" / "inbox" / ".gitkeep").is_file()
+    chk = subprocess.run(
+        ["git", "check-ignore", "-q", "docs/references/inbox/dropped.pdf"],
+        cwd=target,
+        check=False,
+    )
+    assert chk.returncode == 0
+

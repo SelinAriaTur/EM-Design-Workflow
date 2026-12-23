@@ -15,10 +15,10 @@ You are assisting an engineer designing radial-flux PM machines. Follow these ru
 - Every digitized CSV in `data/materials/` **must** have an entry in `data/materials/catalog.yaml` recording its exact source PDF path in `datasheets/`, supplier, grade, temperature/thickness/frequency range, and verification status.
 
 ## 3. Datasheet Naming & Provenance Convention
-- Store raw supplier PDFs under the matching subsystem folder in `datasheets/`:
-  - `laminations/`, `magnets/`, `conductors/`, `insulation/`, `sleeves/`, `thermal_and_cooling/`, `mechanical_and_ancillaries/`, `power_electronics/`.
-- Preferred filename format: `<Supplier>_<Grade-or-Product>_<KeySpec>.pdf` (no spaces; use hyphens/underscores).
-- Always update `data/materials/catalog.yaml` whenever a datasheet is added, superseded, or digitized.
+- Drop new supplier PDFs into `datasheets/inbox/` (gitignored) and run `python3 scripts/add_datasheet.py` (with `--id <catalog_id>` for a `status: wanted` entry, or `--category <subsystem>` plus `--supplier`, `--product`, `--keyspec`, `--url`, `--access` for a new one).
+- Subsystem folders under `datasheets/`: `laminations/`, `magnets/`, `conductors/`, `insulation/`, `sleeves/`, `thermal_and_cooling/`, `mechanical_and_ancillaries/`, `power_electronics/`.
+- The script enforces `<Supplier>_<Grade-or-Product>_<KeySpec>.pdf` (no spaces), checks `%PDF-` magic bytes, SHA-256 uniqueness, and flat filename uniqueness across `datasheets/`, updates `datasheets/datasheet_links.yaml` and `data/materials/catalog.yaml` (never writing `si_properties` or `curves`), and runs `scripts/validate_materials.py`.
+- Always update `data/materials/catalog.yaml` whenever a datasheet is superseded or digitized.
 
 ## 4. Open-Source, Python-Native Toolchain Bias
 - Target environment is **macOS (Apple Silicon / ARM64)** with open-source, Python-native tooling (e.g., Python 3.11+, Pydantic, NumPy/SciPy, Gmsh Python API, GetDP / ElmerFEM, pytest).

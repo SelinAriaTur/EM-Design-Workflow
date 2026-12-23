@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import shutil
 import subprocess
@@ -16,25 +15,30 @@ from typing import Any
 import yaml
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+SCAFFOLD_DIR = REPO_ROOT / "templates" / "project_scaffold"
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
+if str(SCAFFOLD_DIR) not in sys.path:
+    sys.path.insert(0, str(SCAFFOLD_DIR))
 
 from scripts.validate_materials import format_revision_mismatch_warning  # noqa: E402
+from src.reference_utils import (  # noqa: E402
+    REFERENCE_SUBDIRS,
+    ensure_reference_subdirs,
+    load_references_manifest,
+    resolve_rejected_pdf_dest,
+    sha256_file,
+    verify_pdf_magic,
+    write_references_manifest,
+)
 
 CATALOG_PATH = REPO_ROOT / "data" / "materials" / "catalog.yaml"
 LINKS_PATH = REPO_ROOT / "datasheets" / "datasheet_links.yaml"
-SCAFFOLD_DIR = REPO_ROOT / "templates" / "project_scaffold"
 BASELINE_TEMPLATE = REPO_ROOT / "templates" / "Baseline_Requirements_Master.md"
 SCHEMA_TEMPLATE = REPO_ROOT / "templates" / "design_requirements.schema.json"
 DELIVERABLES_REPORT_TEMPLATE = REPO_ROOT / "templates" / "Design_Deliverables_Report_Template.md"
 REFERENCES_LINKS_TEMPLATE = SCAFFOLD_DIR / "docs" / "references" / "references_links.yaml"
 GATES_DOC = REPO_ROOT / "workflow" / "checklists" / "DECISION_GATES.md"
-REFERENCE_SUBDIRS = (
-    "docs/references/regulations",
-    "docs/references/datasheets",
-    "docs/references/assumptions",
-    "docs/references/rejected",
-)
 BOOTSTRAP_INPUT_PREFIXES = (
     "templates/",
     "data/materials/",
@@ -117,19 +121,19 @@ def _git_metadata(repo_root: Path | None = None) -> tuple[str, bool, list[str]]:
         return "UNKNOWN", True, ["<git status unavailable>"]
 
 
-def _sha256_file(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+_sha256_file = sha256_file
+_resolve_rejected_pdf_dest = resolve_rejected_pdf_dest
 
 
 def _verify_source_pdf(pdf_path: Path) -> None:
-    if not pdf_path.is_file():
-        raise FileNotFoundError(f"Catalog source PDF missing: {pdf_path}")
-    with pdf_path.open("rb") as f:
-        magic = f.read(5)
-    if magic != b"%PDF-":
+    try:
+        verify_pdf_magic(pdf_path)
+    except FileNotFoundError as exc:
+        raise FileNotFoundError(f"Catalog source PDF missing: {pdf_path}") from exc
+    except ValueError as exc:
         raise ValueError(
             f"Source PDF is not a valid PDF binary (possible corrupt or placeholder file): {pdf_path}"
-        )
+        ) from exc
 
 
 def _list_catalog(
@@ -299,43 +303,46 @@ def _resolve_copy_plan(
 
     copy_plan: list[tuple[Path, str, str]] = []
     link_only_pdfs: list[dict[str, Any]] = []
-    seen_targets: set[str] = set()
-    seen_link_only: set[str] = set()
+    seen_targets: dict[str, str] = {}
 
     def _queue_file(src_rel: str, dest_rel: str, kind: str, item_id: str) -> None:
+        prev_src = seen_targets.get(dest_rel)
+        if prev_src is not None:
+            if prev_src == src_rel:
+                return
+            raise ValueError(
+                f"Target filename collision for {dest_rel!r}: {prev_src!r} vs {src_rel!r}."
+            )
         src_path = REPO_ROOT / src_rel
         if kind == "pdf" and not src_path.is_file():
             link_entry = links_by_path.get(src_rel)
             if link_entry is not None:
-                if src_rel not in seen_link_only:
-                    seen_link_only.add(src_rel)
-                    url = link_entry.get("url")
-                    dest_dir = f"{Path(dest_rel).parent.as_posix()}/"
-                    print(
-                        f"WARNING: Link-only PDF {src_rel} is absent locally; "
-                        f"download from {url or 'supplier portal'} into {dest_dir}.",
-                        file=sys.stderr,
-                    )
-                    link_only_pdfs.append(
-                        {
-                            "origin": f"{kind}:{item_id}",
-                            "source_path": src_rel,
-                            "target_path": dest_rel,
-                            "url": url,
-                            "access": link_entry.get("access"),
-                            "expected_sha256": link_entry.get("sha256"),
-                        }
-                    )
+                seen_targets[dest_rel] = src_rel
+                url = link_entry.get("url")
+                dest_dir = f"{Path(dest_rel).parent.as_posix()}/"
+                print(
+                    f"WARNING: Link-only PDF {src_rel} is absent locally; "
+                    f"download from {url or 'supplier portal'} into {dest_dir}.",
+                    file=sys.stderr,
+                )
+                link_only_pdfs.append(
+                    {
+                        "origin": f"{kind}:{item_id}",
+                        "source_path": src_rel,
+                        "target_path": dest_rel,
+                        "url": url,
+                        "access": link_entry.get("access"),
+                        "expected_sha256": link_entry.get("sha256"),
+                    }
+                )
                 return
             raise FileNotFoundError(f"Catalog source PDF missing: {src_path}")
 
-        if dest_rel in seen_targets:
-            return
         if kind == "pdf":
             _verify_source_pdf(src_path)
         elif not src_path.is_file():
             raise FileNotFoundError(f"Catalog CSV missing: {src_path}")
-        seen_targets.add(dest_rel)
+        seen_targets[dest_rel] = src_rel
         copy_plan.append((src_path, dest_rel, f"{kind}:{item_id}"))
 
     for mid in material_ids:
@@ -395,30 +402,6 @@ def _copy_locked_files(
     return locked_files
 
 
-def _resolve_rejected_pdf_dest(
-    resolved_target: Path, src_file: Path, date_tag: str
-) -> tuple[str, Path, bool]:
-    """Return (rel_path, abs_path, is_identical_existing) inside docs/references/rejected/."""
-    base_rel = f"docs/references/rejected/{src_file.name}"
-    base_dest = (resolved_target / base_rel).resolve()
-    if not base_dest.exists():
-        return base_rel, base_dest, False
-    src_sha = _sha256_file(src_file)
-    if _sha256_file(base_dest) == src_sha:
-        return base_rel, base_dest, True
-    idx = 0
-    while True:
-        suffix = f"_superseded_{date_tag}" if idx == 0 else f"_superseded_{date_tag}_{idx}"
-        cand_name = f"{src_file.stem}{suffix}{src_file.suffix}"
-        cand_rel = f"docs/references/rejected/{cand_name}"
-        cand_dest = (resolved_target / cand_rel).resolve()
-        if not cand_dest.exists():
-            return cand_rel, cand_dest, False
-        if _sha256_file(cand_dest) == src_sha:
-            return cand_rel, cand_dest, True
-        idx += 1
-
-
 def _sync_references_links_yaml(
     project_root: Path,
     locked_files: list[dict[str, Any]],
@@ -432,21 +415,9 @@ def _sync_references_links_yaml(
     """Seed or update docs/references/references_links.yaml preserving user-added entries."""
     manifest_path = project_root / "docs" / "references" / "references_links.yaml"
     manifest_path.parent.mkdir(parents=True, exist_ok=True)
-
-    header_lines: list[str] = []
-    if REFERENCES_LINKS_TEMPLATE.is_file():
-        for line in REFERENCES_LINKS_TEMPLATE.read_text(encoding="utf-8").splitlines():
-            if line.startswith("#") or line == "":
-                header_lines.append(line)
-            else:
-                break
-    header = ("\n".join(header_lines).rstrip() + "\n\n") if header_lines else ""
-
-    existing: list[dict[str, Any]] = []
-    if manifest_path.is_file():
-        loaded = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
-        if isinstance(loaded, list):
-            existing = [dict(item) for item in loaded if isinstance(item, dict)]
+    header, existing = load_references_manifest(
+        manifest_path, fallback_template=REFERENCES_LINKS_TEMPLATE
+    )
 
     by_path: dict[str, dict[str, Any]] = {}
     for item in existing:
@@ -561,9 +532,7 @@ def _sync_references_links_yaml(
             "sha256": resolved_sha,
         }
 
-    entries_sorted = [by_path[k] for k in sorted(by_path)]
-    body = yaml.safe_dump(entries_sorted, sort_keys=False) if entries_sorted else "[]\n"
-    manifest_path.write_text(header + body, encoding="utf-8")
+    write_references_manifest(manifest_path, by_path, header=header)
 
 
 def _check_upstream_clean(allow_dirty: bool) -> tuple[str, bool, list[str]]:
@@ -603,10 +572,9 @@ def bootstrap_project(
         scaffold_copy_mode = _copy_scaffold_to_staging(staging, allow_dirty=allow_dirty)
 
         # Ensure standard downstream directories exist even if empty in a fresh clone
-        for rel_dir in (*REFERENCE_SUBDIRS, "data/materials", "config", ".antigravity/skills"):
+        ensure_reference_subdirs(staging)
+        for rel_dir in ("data/materials", "config", ".antigravity/skills"):
             (staging / rel_dir).mkdir(parents=True, exist_ok=True)
-        for rel_dir in REFERENCE_SUBDIRS:
-            (staging / rel_dir / ".gitkeep").touch(exist_ok=True)
 
         # Copy JSON schema, Baseline template, Deliverables Report template & Decision Gates checklist
         shutil.copy2(SCHEMA_TEMPLATE, staging / "config" / "design_requirements.schema.json")
@@ -743,10 +711,8 @@ def update_project_materials(
         effective_materials, effective_standards, materials_by_id, standards_by_id, links_by_path
     )
 
-    for rel_dir in (*REFERENCE_SUBDIRS, "data/materials"):
-        (resolved_target / rel_dir).mkdir(parents=True, exist_ok=True)
-    for rel_dir in REFERENCE_SUBDIRS:
-        (resolved_target / rel_dir / ".gitkeep").touch(exist_ok=True)
+    ensure_reference_subdirs(resolved_target)
+    (resolved_target / "data/materials").mkdir(parents=True, exist_ok=True)
 
     locked_files = _copy_locked_files(copy_plan, resolved_target, links_by_path)
 
