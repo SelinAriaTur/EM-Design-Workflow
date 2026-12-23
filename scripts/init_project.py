@@ -2,11 +2,22 @@
 
 from __future__ import annotations
 
+import sys
+
+if sys.version_info < (3, 11):
+    sys.stderr.write(
+        f"Error: Python 3.11+ is required (running {sys.version.split()[0]} via {sys.executable}).\n"
+        "Activate your virtual environment first (e.g. `source .venv/bin/activate`).\n"
+    )
+    raise SystemExit(1)
+
 import argparse
+import difflib
 import json
+import re
+import shlex
 import shutil
 import subprocess
-import sys
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -35,18 +46,65 @@ from src.reference_utils import (  # noqa: E402
 CATALOG_PATH = REPO_ROOT / "data" / "materials" / "catalog.yaml"
 LINKS_PATH = REPO_ROOT / "datasheets" / "datasheet_links.yaml"
 BASELINE_TEMPLATE = REPO_ROOT / "templates" / "Baseline_Requirements_Master.md"
+MISSION_BRIEF_TEMPLATE = REPO_ROOT / "templates" / "mission_brief.md"
 SCHEMA_TEMPLATE = REPO_ROOT / "templates" / "design_requirements.schema.json"
 DELIVERABLES_REPORT_TEMPLATE = REPO_ROOT / "templates" / "Design_Deliverables_Report_Template.md"
 REFERENCES_LINKS_TEMPLATE = SCAFFOLD_DIR / "docs" / "references" / "references_links.yaml"
 GATES_DOC = REPO_ROOT / "workflow" / "checklists" / "DECISION_GATES.md"
+PLAYBOOK_DOC = REPO_ROOT / "workflow" / "playbook" / "EM_Design_Workflow_Master.md"
+PROMPTS_DIR = REPO_ROOT / "workflow" / "prompts"
 BOOTSTRAP_INPUT_PREFIXES = (
     "templates/",
     "data/materials/",
     "datasheets/",
     "standards_and_regs/",
     "workflow/checklists/",
+    "workflow/playbook/",
+    "workflow/prompts/",
 )
 BOOTSTRAP_INPUT_FILES = ("scripts/init_project.py",)
+
+CATEGORY_ORDER = (
+    "laminations",
+    "magnets",
+    "conductors",
+    "insulation",
+    "sleeves",
+    "thermal_and_cooling",
+    "mechanical_and_ancillaries",
+    "power_electronics",
+)
+
+PROMPT_FILE_SLUGS: dict[str, str] = {
+    "1.1": "1.1_mission_discovery.md",
+    "1.2": "1.2_compliance_matrix.md",
+    "1.3": "1.3_baseline_v1.md",
+    "2.1": "2.1_material_discovery.md",
+    "2.2": "2.2_material_topology_brief.md",
+    "2.3": "2.3_baseline_v2.md",
+    "3.1": "3.1_fault_demag_matrix.md",
+    "3.2": "3.2_design_requirements_json.md",
+    "4.1": "4.1_env_audit_plan.md",
+    "4.2": "4.2_gate4_verification.md",
+    "5.1": "5.1_verify_config_loader.md",
+    "5.2": "5.2_analytical_sizing.md",
+    "5.2b": "5.2b_lptn_prescreening.md",
+    "5.3": "5.3_gate5_audit.md",
+    "6.1": "6.1_material_curve_validation.md",
+    "6.2": "6.2_gmsh_2d_mesh.md",
+    "6.3a": "6.3a_noload_flux_map.md",
+    "6.3b": "6.3b_sc_ode_fea_demag.md",
+    "7.1": "7.1_pareto_efficiency_dfm.md",
+    "7.2": "7.2_consolidate_skills.md",
+    "7.3": "7.3_cad_bom_report.md",
+    "7.4": "7.4_final_compliance_audit.md",
+}
+
+_FENCED_TEXT_RE = re.compile(
+    r"^[ \t]*(`{3,})text[ \t]*\r?\n(.*?)^[ \t]*\1[ \t]*$",
+    re.DOTALL | re.MULTILINE,
+)
+_PROMPT_HEAD_RE = re.compile(r"^#\s*Prompt\s+([0-9]+(?:\.[0-9]+[a-z]?)?)\s*:\s*(.*)$")
 
 
 def _load_catalog() -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
@@ -136,20 +194,194 @@ def _verify_source_pdf(pdf_path: Path) -> None:
         ) from exc
 
 
+def _prompt_filename(pid: str, title: str) -> str:
+    if pid in PROMPT_FILE_SLUGS:
+        return PROMPT_FILE_SLUGS[pid]
+    slug = re.sub(r"[^a-z0-9]+", "_", title.lower()).strip("_") or "prompt"
+    return f"{pid}_{slug}.md"
+
+
+def _extract_upstream_prompts() -> list[tuple[str, str, str]]:
+    """Extract ordered `(prompt_id, title, body)` tuples from `workflow/prompts/phases_*.md`."""
+    results: list[tuple[str, str, str]] = []
+    seen: set[str] = set()
+    for pfile in sorted(PROMPTS_DIR.glob("phases_*.md")):
+        text = pfile.read_text(encoding="utf-8")
+        for match in _FENCED_TEXT_RE.finditer(text):
+            lines = [line.rstrip() for line in match.group(2).splitlines()]
+            if not lines:
+                continue
+            head = _PROMPT_HEAD_RE.match(lines[0])
+            if not head:
+                continue
+            pid = head.group(1)
+            if pid in seen:
+                continue
+            seen.add(pid)
+            title = head.group(2).strip()
+            results.append((pid, title, "\n".join(lines).rstrip() + "\n"))
+    return results
+
+
+def _format_catalog_listing(
+    materials_by_id: dict[str, dict[str, Any]],
+    standards_by_id: dict[str, dict[str, Any]],
+    *,
+    markdown: bool = False,
+    commit_sha: str | None = None,
+) -> str:
+    """Format catalog entries grouped by subsystem category with CSV-ready markers."""
+    by_cat: dict[str, list[tuple[str, dict[str, Any]]]] = {}
+    for mid, entry in sorted(materials_by_id.items()):
+        by_cat.setdefault(entry["_category"], []).append((mid, entry))
+
+    ordered_cats = [c for c in CATEGORY_ORDER if c in by_cat] + sorted(
+        c for c in by_cat if c not in CATEGORY_ORDER
+    )
+
+    lines: list[str] = []
+    if markdown:
+        sha_note = f" (upstream commit `{commit_sha}`)" if commit_sha else ""
+        lines.append(f"# Pinned Material Catalog Summary{sha_note}")
+        lines.append("")
+        lines.append(
+            "Local snapshot of covered entries from `EM-Design-Workflow/data/materials/catalog.yaml`. "
+            "Prompt 2.1 reads this file as the already-covered set; refresh from upstream with "
+            "`python3 scripts/lock_materials.py list`."
+        )
+        lines.append("")
+    else:
+        lines.append("Available Material IDs (data/materials/catalog.yaml):")
+
+    for cat in ordered_cats:
+        entries = by_cat[cat]
+        csv_ready_count = sum(
+            1
+            for _, e in entries
+            if e.get("status") != "wanted" and any((e.get("curves") or {}).values())
+        )
+        if markdown:
+            lines.append(f"## {cat} ({len(entries)} total, {csv_ready_count} CSV-ready)")
+        else:
+            lines.append(f"\n[{cat}] ({len(entries)} total, {csv_ready_count} CSV-ready)")
+        for mid, entry in entries:
+            curves = sorted(k for k, v in (entry.get("curves") or {}).items() if v)
+            if entry.get("status") == "wanted":
+                tag = "[WANTED]"
+            elif curves:
+                tag = f"[CSV-ready: {', '.join(curves)}]"
+            else:
+                tag = "[PDF-only]"
+            grade = entry.get("grade", "")
+            if markdown:
+                lines.append(f"- `{mid}` — {grade} {tag}")
+            else:
+                lines.append(f"  - {mid} ({grade}) {tag}")
+        if markdown:
+            lines.append("")
+
+    if standards_by_id:
+        if markdown:
+            lines.append("## Standards / Regulations")
+            for sid, entry in sorted(standards_by_id.items()):
+                wanted_note = " [WANTED]" if entry.get("status") == "wanted" else ""
+                lines.append(f"- `{sid}` — {entry.get('title', '')}{wanted_note}")
+        else:
+            lines.append("\nAvailable Standards / Regulation IDs:")
+            for sid, entry in sorted(standards_by_id.items()):
+                wanted_note = " [WANTED]" if entry.get("status") == "wanted" else ""
+                lines.append(f"  - {sid} ({entry.get('title', '')}){wanted_note}")
+    else:
+        msg = (
+            "Standards / Regulations: none registered in catalog.yaml "
+            "(add project-specific standards via docs/references/inbox/ and "
+            "python3 scripts/ingest_references.py)."
+        )
+        lines.append(f"## {msg}" if markdown else f"\n{msg}")
+
+    return "\n".join(lines).rstrip() + "\n"
+
+
 def _list_catalog(
     materials_by_id: dict[str, dict[str, Any]],
     standards_by_id: dict[str, dict[str, Any]],
 ) -> None:
-    print("Available Material IDs (data/materials/catalog.yaml):")
-    for mid, entry in sorted(materials_by_id.items()):
-        curves = [k for k, v in (entry.get("curves") or {}).items() if v]
-        curve_note = f" | CSVs: {', '.join(curves)}" if curves else ""
-        wanted_note = " [WANTED]" if entry.get("status") == "wanted" else ""
-        print(f"  - {mid} [{entry['_category']}] ({entry.get('grade', '')}){curve_note}{wanted_note}")
-    print("\nAvailable Standards / Regulation IDs:")
-    for sid, entry in sorted(standards_by_id.items()):
-        wanted_note = " [WANTED]" if entry.get("status") == "wanted" else ""
-        print(f"  - {sid} ({entry.get('title', '')}){wanted_note}")
+    print(_format_catalog_listing(materials_by_id, standards_by_id, markdown=False), end="")
+
+
+def _write_project_workflow_bundle(
+    dest_root: Path,
+    materials_by_id: dict[str, dict[str, Any]],
+    standards_by_id: dict[str, dict[str, Any]],
+    commit_sha: str,
+) -> list[str]:
+    """Copy playbook, split individual prompt files, write catalog summary, and register Antigravity skills.
+
+    Returns the list of project-relative POSIX paths written.
+    """
+    written: list[str] = []
+    wf_dir = dest_root / "docs" / "workflow"
+    prompts_out = wf_dir / "prompts"
+    prompts_out.mkdir(parents=True, exist_ok=True)
+
+    playbook_dest = wf_dir / "EM_Design_Workflow_Master.md"
+    shutil.copy2(PLAYBOOK_DOC, playbook_dest)
+    written.append(playbook_dest.relative_to(dest_root).as_posix())
+
+    prompts = _extract_upstream_prompts()
+    index_lines = [
+        "# Local Workflow Prompts (Pinned from EM-Design-Workflow)",
+        "",
+        f"Snapshot commit: `{commit_sha}`",
+        "",
+        "Say **\"Run Prompt N.M\"** (or invoke the matching Antigravity workspace skill `/prompt-N-M`) "
+        "to execute any prompt directly from this project repository.",
+        "",
+        "| Prompt ID | Title | Local File | Skill |",
+        "| :--- | :--- | :--- | :--- |",
+    ]
+    for pid, title, body in prompts:
+        fname = _prompt_filename(pid, title)
+        p_dest = prompts_out / fname
+        p_dest.write_text(
+            f"# Prompt {pid}: {title}\n\n"
+            f"> Run in this project workspace. See `docs/workflow/EM_Design_Workflow_Master.md` "
+            f"and `docs/DECISION_GATES.md` for stage context.\n\n"
+            f"````text\n{body}````\n",
+            encoding="utf-8",
+        )
+        written.append(p_dest.relative_to(dest_root).as_posix())
+
+        skill_name = f"prompt-{pid.lower().replace('.', '-')}"
+        short_desc = title.replace('"', "'")
+        skill_dir = dest_root / ".agents" / "skills" / skill_name
+        skill_dir.mkdir(parents=True, exist_ok=True)
+        skill_file = skill_dir / "SKILL.md"
+        skill_file.write_text(
+            "---\n"
+            f"name: {skill_name}\n"
+            f'description: "Run EM-Design-Workflow Prompt {pid}: {short_desc}."\n'
+            "---\n\n"
+            f"# Prompt {pid}: {title}\n\n"
+            f"Read and execute [`docs/workflow/prompts/{fname}`](../../../docs/workflow/prompts/{fname}) "
+            "inside this project workspace, following all guardrails in `AGENTS.md`.\n"
+            "When done, run `python3 scripts/status.py` to confirm progress and check for blockers.\n",
+            encoding="utf-8",
+        )
+        written.append(skill_file.relative_to(dest_root).as_posix())
+        index_lines.append(f"| **Prompt {pid}** | {title} | [{fname}]({fname}) | `/{skill_name}` |")
+
+    readme_dest = prompts_out / "README.md"
+    readme_dest.write_text("\n".join(index_lines) + "\n", encoding="utf-8")
+    written.append(readme_dest.relative_to(dest_root).as_posix())
+
+    catalog_dest = wf_dir / "catalog_summary.md"
+    catalog_dest.write_text(
+        _format_catalog_listing(materials_by_id, standards_by_id, markdown=True, commit_sha=commit_sha),
+        encoding="utf-8",
+    )
+    written.append(catalog_dest.relative_to(dest_root).as_posix())
+    return written
 
 
 def _validate_target_path(target: Path, *, force: bool) -> None:
@@ -272,23 +504,33 @@ def _validate_existing_em_project(target: Path) -> dict[str, Any]:
     return lock_data
 
 
+def _format_unknown_ids_error(label: str, unknown_ids: list[str], valid_ids: list[str]) -> str:
+    lines = [f"Unknown {label} ID(s): {unknown_ids}."]
+    for bad in unknown_ids:
+        matches = difflib.get_close_matches(bad, valid_ids, n=3, cutoff=0.4)
+        if matches:
+            lines.append(f"  Did you mean for '{bad}': {', '.join(matches)}?")
+    lines.append("Run `python3 scripts/init_project.py --list-catalog` to browse valid IDs.")
+    return "\n".join(lines)
+
+
 def _resolve_copy_plan(
     material_ids: list[str],
     standard_ids: list[str],
     materials_by_id: dict[str, dict[str, Any]],
     standards_by_id: dict[str, dict[str, Any]],
     links_by_path: dict[str, dict[str, Any]],
+    *,
+    emit_warnings: bool = True,
 ) -> tuple[list[tuple[Path, str, str]], list[dict[str, Any]]]:
     """Validate selected material/standard IDs and return (copy_plan, link_only_pdfs)."""
     unknown_mats = [mid for mid in material_ids if mid not in materials_by_id]
     if unknown_mats:
-        valid = ", ".join(sorted(materials_by_id))
-        raise ValueError(f"Unknown material ID(s): {unknown_mats}. Valid IDs: {valid}")
+        raise ValueError(_format_unknown_ids_error("material", unknown_mats, sorted(materials_by_id)))
 
     unknown_stds = [sid for sid in standard_ids if sid not in standards_by_id]
     if unknown_stds:
-        valid = ", ".join(sorted(standards_by_id))
-        raise ValueError(f"Unknown standard ID(s): {unknown_stds}. Valid IDs: {valid}")
+        raise ValueError(_format_unknown_ids_error("standard", unknown_stds, sorted(standards_by_id)))
 
     wanted_mats = [mid for mid in material_ids if materials_by_id[mid].get("status") == "wanted"]
     if wanted_mats:
@@ -319,19 +561,26 @@ def _resolve_copy_plan(
             if link_entry is not None:
                 seen_targets[dest_rel] = src_rel
                 url = link_entry.get("url")
-                dest_dir = f"{Path(dest_rel).parent.as_posix()}/"
-                print(
-                    f"WARNING: Link-only PDF {src_rel} is absent locally; "
-                    f"download from {url or 'supplier portal'} into {dest_dir}.",
-                    file=sys.stderr,
-                )
+                access = link_entry.get("access")
+                if emit_warnings:
+                    fetch_hint = (
+                        " (or run `python3 scripts/ingest_references.py --fetch`)"
+                        if access == "public_direct"
+                        else ""
+                    )
+                    print(
+                        f"WARNING: Link-only PDF {src_rel} is absent locally; "
+                        f"download from {url or 'supplier portal'} into docs/references/inbox/ "
+                        f"and run `python3 scripts/ingest_references.py`{fetch_hint}.",
+                        file=sys.stderr,
+                    )
                 link_only_pdfs.append(
                     {
                         "origin": f"{kind}:{item_id}",
                         "source_path": src_rel,
                         "target_path": dest_rel,
                         "url": url,
-                        "access": link_entry.get("access"),
+                        "access": access,
                         "expected_sha256": link_entry.get("sha256"),
                     }
                 )
@@ -547,6 +796,51 @@ def _check_upstream_clean(allow_dirty: bool) -> tuple[str, bool, list[str]]:
     return commit_sha, upstream_dirty, dirty_paths
 
 
+def _git_has_identity(cwd: Path) -> bool:
+    for key in ("user.name", "user.email"):
+        res = subprocess.run(
+            ["git", "config", "--get", key],
+            cwd=cwd,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if res.returncode != 0 or not res.stdout.strip():
+            return False
+    return True
+
+
+def _create_project_venv(target: Path) -> tuple[bool, str]:
+    """Create `.venv` and editable-install project deps (prefers `uv`, falls back to `venv`)."""
+    venv_dir = target / ".venv"
+    venv_py = venv_dir / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python")
+    uv_bin = shutil.which("uv")
+    if uv_bin:
+        steps = [
+            [uv_bin, "venv", str(venv_dir), "--python", sys.executable],
+            [uv_bin, "pip", "install", "--python", str(venv_py), "-e", "."],
+        ]
+        manager = "uv"
+    else:
+        steps = [
+            [sys.executable, "-m", "venv", str(venv_dir)],
+            [str(venv_py), "-m", "pip", "install", "-e", "."],
+        ]
+        manager = "venv"
+
+    for cmd in steps:
+        res = subprocess.run(cmd, cwd=target, capture_output=True, text=True, check=False)
+        if res.returncode != 0:
+            detail = (res.stderr or res.stdout or "").strip().splitlines()
+            short = detail[-1] if detail else f"exit code {res.returncode}"
+            return False, (
+                f"Failed to set up .venv via {manager} ({short}). "
+                f"Run manually inside {shlex.quote(str(target))}: "
+                "`python3 -m venv .venv && source .venv/bin/activate && pip install -e .`"
+            )
+    return True, f"Created .venv via {manager}"
+
+
 def bootstrap_project(
     target: Path,
     project_name: str,
@@ -555,6 +849,8 @@ def bootstrap_project(
     init_git: bool = False,
     force: bool = False,
     allow_dirty: bool = False,
+    dry_run: bool = False,
+    create_venv: bool = False,
 ) -> dict[str, Any]:
     """Create a downstream design project directory with pinned material snapshots."""
     _validate_target_path(target, force=force)
@@ -563,8 +859,38 @@ def bootstrap_project(
     materials_by_id, standards_by_id = _load_catalog()
     links_by_path = _load_datasheet_links_map()
     copy_plan, link_only_pdfs = _resolve_copy_plan(
-        material_ids, standard_ids, materials_by_id, standards_by_id, links_by_path
+        material_ids,
+        standard_ids,
+        materials_by_id,
+        standards_by_id,
+        links_by_path,
+        emit_warnings=not dry_run,
     )
+
+    if dry_run:
+        print(f"[DRY RUN] Would bootstrap '{project_name}' at {target.resolve()}")
+        print(f"  Upstream SHA : {commit_sha}")
+        print(f"  Materials    : {material_ids or '(none)'}")
+        print(f"  Standards    : {standard_ids or '(none)'}")
+        for src_path, dest_rel, origin in copy_plan:
+            print(f"  Copy         : {dest_rel} ({origin})")
+        for rec in link_only_pdfs:
+            print(f"  Link-only    : {rec['target_path']} ({rec['origin']}, access={rec.get('access')})")
+        print("  Workflow     : docs/workflow/EM_Design_Workflow_Master.md, docs/workflow/prompts/, docs/workflow/catalog_summary.md, docs/mission_brief.md, .agents/skills/prompt-*/SKILL.md")
+        if init_git:
+            short_sha = commit_sha[:7] if commit_sha != "UNKNOWN" else "UNKNOWN"
+            print(f"  Git commit   : Day 1: bootstrap from EM-Design-Workflow@{short_sha}")
+        if create_venv:
+            print("  Venv         : create .venv and run editable install (prefers uv)")
+        return {
+            "dry_run": True,
+            "project_name": project_name,
+            "upstream_commit_sha": commit_sha,
+            "selected_materials": material_ids,
+            "selected_standards": standard_ids,
+            "files": [{"target_path": d, "origin": o} for _, d, o in copy_plan],
+            "link_only_pdfs": link_only_pdfs,
+        }
 
     target.parent.mkdir(parents=True, exist_ok=True)
     staging = target.parent / f".{target.name}.staging.{uuid.uuid4().hex[:8]}"
@@ -576,7 +902,7 @@ def bootstrap_project(
         for rel_dir in ("data/materials", "config", ".antigravity/skills"):
             (staging / rel_dir).mkdir(parents=True, exist_ok=True)
 
-        # Copy JSON schema, Baseline template, Deliverables Report template & Decision Gates checklist
+        # Copy JSON schema, Baseline template, Mission Brief, Deliverables Report template & Decision Gates checklist
         shutil.copy2(SCHEMA_TEMPLATE, staging / "config" / "design_requirements.schema.json")
         baseline_text = BASELINE_TEMPLATE.read_text(encoding="utf-8").replace(
             "<PROJECT_NAME>", project_name
@@ -584,6 +910,10 @@ def bootstrap_project(
         (staging / "docs" / "Baseline_Requirements_Master.md").write_text(
             baseline_text, encoding="utf-8"
         )
+        mission_text = MISSION_BRIEF_TEMPLATE.read_text(encoding="utf-8").replace(
+            "<PROJECT_NAME>", project_name
+        )
+        (staging / "docs" / "mission_brief.md").write_text(mission_text, encoding="utf-8")
         report_tpl_text = DELIVERABLES_REPORT_TEMPLATE.read_text(encoding="utf-8").replace(
             "<PROJECT_NAME>", project_name
         )
@@ -591,6 +921,9 @@ def bootstrap_project(
             report_tpl_text, encoding="utf-8"
         )
         shutil.copy2(GATES_DOC, staging / "docs" / "DECISION_GATES.md")
+
+        # Copy playbook, split prompts, catalog summary, and Antigravity workspace skills
+        _write_project_workflow_bundle(staging, materials_by_id, standards_by_id, commit_sha)
 
         # Copy selected material/standard assets and hash them
         locked_files = _copy_locked_files(copy_plan, staging, links_by_path)
@@ -655,6 +988,16 @@ def bootstrap_project(
 
         if init_git:
             subprocess.run(["git", "init", "-b", "main"], cwd=staging, check=True)
+            subprocess.run(["git", "add", "-A"], cwd=staging, check=True)
+            short_sha = commit_sha[:7] if commit_sha != "UNKNOWN" else "UNKNOWN"
+            commit_msg = f"Day 1: bootstrap from EM-Design-Workflow@{short_sha}"
+            commit_cmd = ["git"]
+            if not _git_has_identity(staging):
+                commit_cmd.extend(
+                    ["-c", "user.name=EM-Design-Workflow", "-c", "user.email=bootstrap@local"]
+                )
+            commit_cmd.extend(["commit", "-q", "-m", commit_msg])
+            subprocess.run(commit_cmd, cwd=staging, check=True)
 
         backup: Path | None = None
         if target.exists():
@@ -673,6 +1016,14 @@ def bootstrap_project(
             shutil.rmtree(staging, ignore_errors=True)
         raise
 
+    if create_venv:
+        venv_ok, venv_msg = _create_project_venv(target.resolve())
+        lock_payload["venv_created"] = venv_ok
+        if venv_ok:
+            print(f"  Venv         : {venv_msg}")
+        else:
+            print(f"WARNING: {venv_msg}", file=sys.stderr)
+
     return lock_payload
 
 
@@ -683,13 +1034,17 @@ def update_project_materials(
     *,
     allow_dirty: bool = False,
     prune_removed: bool = True,
+    dry_run: bool = False,
+    refresh_workflow: bool = False,
 ) -> dict[str, Any]:
     """Sync locked materials/standards and library_lock.json in an existing project repo.
 
     Any omitted selection list (``None``) carries over the prior lock selection.
-    Moves locked PDFs within docs/references/ (to datasheets/, regulations/, or rejected/)
-    and syncs docs/references/references_links.yaml; never overwrites
+    Validates all IDs before printing removal notices. Moves locked PDFs within
+    docs/references/ (to datasheets/, regulations/, or rejected/) and syncs
+    docs/references/references_links.yaml; never overwrites
     docs/Baseline_Requirements_Master.md, config/design_requirements.json, src/, tests/, or .git/.
+    Refreshes docs/workflow/ and .agents/skills/prompt-*/ ONLY when ``refresh_workflow=True``.
     """
     resolved_target = target.resolve()
     old_lock = _validate_existing_em_project(resolved_target)
@@ -700,16 +1055,95 @@ def update_project_materials(
     effective_materials = old_materials if material_ids is None else list(material_ids)
     effective_standards = old_standards if standard_ids is None else list(standard_ids)
 
-    for removed_mid in sorted(set(old_materials) - set(effective_materials)):
-        print(f"Removed material: {removed_mid}", file=sys.stderr)
-    for removed_sid in sorted(set(old_standards) - set(effective_standards)):
-        print(f"Removed standard: {removed_sid}", file=sys.stderr)
-
+    # Validate IDs & build copy plan BEFORE printing any "Removed material/standard" notices.
     materials_by_id, standards_by_id = _load_catalog()
     links_by_path = _load_datasheet_links_map()
     copy_plan, link_only_pdfs = _resolve_copy_plan(
-        effective_materials, effective_standards, materials_by_id, standards_by_id, links_by_path
+        effective_materials,
+        effective_standards,
+        materials_by_id,
+        standards_by_id,
+        links_by_path,
+        emit_warnings=not dry_run,
     )
+
+    removed_materials = sorted(set(old_materials) - set(effective_materials))
+    removed_standards = sorted(set(old_standards) - set(effective_standards))
+    removed_ids = set(removed_materials) | set(removed_standards)
+
+    old_entry_by_target: dict[str, dict[str, Any]] = {}
+    for section in ("files", "link_only_pdfs"):
+        for entry in old_lock.get(section, []):
+            tpath = entry.get("target_path")
+            if isinstance(tpath, str) and tpath:
+                old_entry_by_target[tpath] = entry
+    old_targets = set(old_entry_by_target)
+    new_targets = {dest_rel for _, dest_rel, _ in copy_plan} | {
+        e["target_path"] for e in link_only_pdfs if "target_path" in e
+    }
+    new_pdf_by_name = {
+        Path(rel).name: rel for rel in new_targets if rel.lower().endswith(".pdf")
+    }
+
+    if dry_run:
+        print(f"[DRY RUN] Would update materials for '{old_lock.get('project_name')}' at {resolved_target}")
+        print(f"  Upstream SHA : {commit_sha}")
+        for removed_mid in removed_materials:
+            print(f"  Remove mat   : {removed_mid}")
+        for removed_sid in removed_standards:
+            print(f"  Remove std   : {removed_sid}")
+        for _, dest_rel, origin in copy_plan:
+            verb = "Update" if dest_rel in old_targets else "Copy"
+            print(f"  {verb:12s} : {dest_rel} ({origin})")
+        for rec in link_only_pdfs:
+            print(f"  Link-only    : {rec['target_path']} ({rec['origin']}, access={rec.get('access')})")
+        for rel in sorted(old_targets - new_targets):
+            old_rec = old_entry_by_target.get(rel)
+            origin = str((old_rec or {}).get("origin", ""))
+            item_id = origin.split(":", 1)[1] if ":" in origin else ""
+            is_deselected = item_id in removed_ids
+            is_flat_migration = (
+                rel.lower().endswith(".pdf")
+                and rel.startswith("docs/references/")
+                and Path(rel).parent.as_posix() == "docs/references"
+                and Path(rel).name in new_pdf_by_name
+            )
+            candidate = (resolved_target / rel).resolve()
+            if not (resolved_target in candidate.parents and candidate.is_file()):
+                continue
+            if is_flat_migration:
+                migrated_rel = new_pdf_by_name[candidate.name]
+                migrated_dest = (resolved_target / migrated_rel).resolve()
+                if not migrated_dest.exists():
+                    print(f"  Move PDF     : {rel} -> {migrated_rel}")
+                elif _sha256_file(candidate) == _sha256_file(migrated_dest):
+                    print(f"  Remove dup   : {rel} (matches {migrated_rel})")
+                else:
+                    print(f"  Move supersed: {rel} -> docs/references/rejected/...")
+            elif not prune_removed:
+                print(f"  Keep (--no-prune): {rel}")
+            elif rel.lower().endswith(".pdf"):
+                label = "Move desel" if is_deselected else "Move supersed"
+                print(f"  {label:12s} : {rel} -> docs/references/rejected/...")
+            else:
+                print(f"  Prune        : {rel}")
+        if refresh_workflow:
+            print("  Refresh      : docs/workflow/ & .agents/skills/prompt-*/SKILL.md")
+        return {
+            "dry_run": True,
+            "project_name": old_lock.get("project_name"),
+            "upstream_commit_sha": commit_sha,
+            "selected_materials": effective_materials,
+            "selected_standards": effective_standards,
+            "files": [{"target_path": d, "origin": o} for _, d, o in copy_plan],
+            "link_only_pdfs": link_only_pdfs,
+            "refresh_workflow": refresh_workflow,
+        }
+
+    for removed_mid in removed_materials:
+        print(f"Removed material: {removed_mid}", file=sys.stderr)
+    for removed_sid in removed_standards:
+        print(f"Removed standard: {removed_sid}", file=sys.stderr)
 
     ensure_reference_subdirs(resolved_target)
     (resolved_target / "data/materials").mkdir(parents=True, exist_ok=True)
@@ -718,26 +1152,13 @@ def update_project_materials(
 
     moved_pdfs: list[tuple[str, str, dict[str, Any] | None]] = []
     removed_manifest_paths: set[str] = set()
-    removed_ids = (set(old_materials) - set(effective_materials)) | (
-        set(old_standards) - set(effective_standards)
-    )
     date_tag = datetime.now(timezone.utc).strftime("%Y%m%d")
-    old_entry_by_target: dict[str, dict[str, Any]] = {}
-    for section in ("files", "link_only_pdfs"):
-        for entry in old_lock.get(section, []):
-            tpath = entry.get("target_path")
-            if isinstance(tpath, str) and tpath:
-                old_entry_by_target[tpath] = entry
-    old_targets = set(old_entry_by_target)
-    new_targets = {
+    new_targets_actual = {
         e["target_path"] for e in locked_files if "target_path" in e
     } | {
         e["target_path"] for e in link_only_pdfs if "target_path" in e
     }
-    new_pdf_by_name = {
-        Path(rel).name: rel for rel in new_targets if rel.lower().endswith(".pdf")
-    }
-    for rel in sorted(old_targets - new_targets):
+    for rel in sorted(old_targets - new_targets_actual):
         old_rec = old_entry_by_target.get(rel)
         origin = str((old_rec or {}).get("origin", ""))
         item_id = origin.split(":", 1)[1] if ":" in origin else ""
@@ -815,6 +1236,30 @@ def update_project_materials(
         removed_paths=removed_manifest_paths,
     )
 
+    scaffold_files_list = list(old_lock.get("scaffold_files", []))
+    if refresh_workflow:
+        refreshed_paths = _write_project_workflow_bundle(
+            resolved_target, materials_by_id, standards_by_id, commit_sha
+        )
+        sf_by_path = {
+            e["target_path"]: dict(e)
+            for e in scaffold_files_list
+            if isinstance(e, dict) and e.get("target_path")
+        }
+        for rel in refreshed_paths:
+            abs_p = resolved_target / rel
+            if abs_p.is_file():
+                sf_by_path[rel] = {
+                    "target_path": rel,
+                    "bytes": abs_p.stat().st_size,
+                    "sha256": _sha256_file(abs_p),
+                }
+        scaffold_files_list = [sf_by_path[k] for k in sorted(sf_by_path)]
+        print(
+            f"Refreshed docs/workflow/ & Antigravity prompt skills ({len(refreshed_paths)} files).",
+            file=sys.stderr,
+        )
+
     updated_utc = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     lock_payload: dict[str, Any] = {
         "schema_version": old_lock.get("schema_version", "1.1"),
@@ -830,7 +1275,7 @@ def update_project_materials(
         "selected_standards": effective_standards,
         "files": locked_files,
         "link_only_pdfs": link_only_pdfs,
-        "scaffold_files": old_lock.get("scaffold_files", []),
+        "scaffold_files": scaffold_files_list,
     }
 
     tmp_lock = resolved_target / f".library_lock.json.tmp.{uuid.uuid4().hex[:8]}"
@@ -889,7 +1334,22 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="With --update-materials, explicitly clear all locked materials and standards.",
     )
-    parser.add_argument("--init-git", action="store_true", help="Initialize a fresh Git repository in target.")
+    parser.add_argument(
+        "--refresh-workflow",
+        action="store_true",
+        help="With --update-materials, explicitly refresh docs/workflow/ and .agents/skills/prompt-*/ from upstream.",
+    )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Show the copy/move/prune plan without modifying files or library_lock.json.",
+    )
+    parser.add_argument(
+        "--create-venv",
+        action="store_true",
+        help="At bootstrap, create a project-local .venv and install core dependencies (prefers uv).",
+    )
+    parser.add_argument("--init-git", action="store_true", help="Initialize a fresh Git repository with a Day-1 commit.")
     parser.add_argument("--force", action="store_true", help="Overwrite target directory if it already exists.")
     parser.add_argument(
         "--allow-dirty",
@@ -907,6 +1367,8 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--no-prune can only be used with --update-materials.")
     if args.clear and not args.update_materials:
         parser.error("--clear can only be used with --update-materials.")
+    if args.refresh_workflow and not args.update_materials:
+        parser.error("--refresh-workflow can only be used with --update-materials.")
     if args.clear and (args.materials is not None or args.all_materials or args.standards is not None):
         parser.error("--clear cannot be combined with --materials, --all-materials, or --standards.")
     if args.all_materials and args.materials is not None:
@@ -924,8 +1386,17 @@ def main(argv: list[str] | None = None) -> int:
             parser.error("--force cannot be combined with --update-materials.")
         if args.init_git:
             parser.error("--init-git cannot be combined with --update-materials.")
-        if not (selected_materials is not None or selected_standards is not None or args.clear):
-            parser.error("--update-materials requires --materials, --all-materials, --standards, or --clear.")
+        if args.create_venv:
+            parser.error("--create-venv cannot be combined with --update-materials.")
+        if not (
+            selected_materials is not None
+            or selected_standards is not None
+            or args.clear
+            or args.refresh_workflow
+        ):
+            parser.error(
+                "--update-materials requires --materials, --all-materials, --standards, --clear, or --refresh-workflow."
+            )
         if not args.clear:
             if args.materials is not None and len(args.materials) == 0:
                 parser.error("--materials needs at least one ID; use --clear to empty the lock.")
@@ -938,37 +1409,45 @@ def main(argv: list[str] | None = None) -> int:
                 standard_ids=[] if args.clear else selected_standards,
                 allow_dirty=args.allow_dirty,
                 prune_removed=not args.no_prune,
+                dry_run=args.dry_run,
+                refresh_workflow=args.refresh_workflow,
             )
         except Exception as exc:
             print(f"Error: {exc}", file=sys.stderr)
             return 1
 
-        print(f"Updated materials for '{lock_payload['project_name']}' at {args.target.resolve()}")
-        print(f"  Upstream SHA : {lock_payload['upstream_commit_sha']}")
-        print(f"  Locked files : {len(lock_payload['files'])}")
+        if not args.dry_run:
+            print(f"Updated materials for '{lock_payload['project_name']}' at {args.target.resolve()}")
+            print(f"  Upstream SHA : {lock_payload['upstream_commit_sha']}")
+            print(f"  Locked files : {len(lock_payload['files'])}")
         return 0
 
     if not args.target or not args.project_name:
         parser.error("--target and --project-name are required unless --list-catalog is specified.")
 
+    resolved_target = args.target.resolve()
     try:
         lock_payload = bootstrap_project(
-            target=args.target.resolve(),
+            target=resolved_target,
             project_name=args.project_name,
             material_ids=selected_materials or [],
             standard_ids=selected_standards or [],
             init_git=args.init_git,
             force=args.force,
             allow_dirty=args.allow_dirty,
+            dry_run=args.dry_run,
+            create_venv=args.create_venv,
         )
     except Exception as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
 
-    print(f"Bootstrapped '{args.project_name}' at {args.target.resolve()}")
-    print(f"  Upstream SHA : {lock_payload['upstream_commit_sha']}")
-    print(f"  Locked files : {len(lock_payload['files'])}")
-    print("  Next step    : cd <target> && python3 -m pytest -v")
+    if not args.dry_run:
+        activate_cmd = "source .venv/bin/activate && " if lock_payload.get("venv_created") else ""
+        print(f"Bootstrapped '{args.project_name}' at {resolved_target}")
+        print(f"  Upstream SHA : {lock_payload['upstream_commit_sha']}")
+        print(f"  Locked files : {len(lock_payload['files'])}")
+        print(f"  Next step    : cd {shlex.quote(str(resolved_target))} && {activate_cmd}python3 scripts/status.py")
     return 0
 
 

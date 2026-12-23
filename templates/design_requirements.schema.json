@@ -28,7 +28,7 @@
         "project_name": { "type": "string", "minLength": 1 },
         "version": { "type": "string", "minLength": 1 },
         "schema_version": { "type": "string", "const": "2.3" },
-        "status": { "type": "string", "enum": ["DRAFT", "FROZEN_BASE", "DESIGN_FREEZE"] },
+        "status": { "type": "string", "enum": ["EXAMPLE", "DRAFT", "FROZEN_BASE", "DESIGN_FREEZE"] },
         "timestamp_utc": { "type": "string", "format": "date-time" }
       }
     },

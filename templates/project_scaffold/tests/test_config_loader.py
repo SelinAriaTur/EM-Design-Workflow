@@ -47,6 +47,7 @@ def _load_raw_example() -> dict:
 def test_example_config_loads_cleanly() -> None:
     cfg = load_design_requirements(EXAMPLE_CFG)
     assert cfg.project_metadata.schema_version == "2.3"
+    assert cfg.project_metadata.status == "EXAMPLE"
     assert cfg.machine_topology.flux_direction == "radial_inner_rotor"
     pdiv_audit = evaluate_insulation_pdiv(
         v_dc_bus_max_v=cfg.electrical_operating_limits.v_dc_bus_max_v,
@@ -158,6 +159,11 @@ def test_project_config_loads_cleanly() -> None:
         pytest.skip("config/design_requirements.json not written yet (required at Gate 3)")
     cfg = load_design_requirements(PROJECT_CFG)
     assert cfg.project_metadata.schema_version == "2.3"
+    assert cfg.project_metadata.status in ("FROZEN_BASE", "DESIGN_FREEZE"), (
+        f"Gate 3 requires project_metadata.status to be 'FROZEN_BASE' or 'DESIGN_FREEZE', "
+        f"got {cfg.project_metadata.status!r}. Copying design_requirements.example.json unchanged "
+        "or leaving 'DRAFT' does not pass Gate 3."
+    )
 
 
 def test_project_config_matches_json_schema() -> None:
@@ -471,4 +477,63 @@ def test_unsized_configured_sleeve_raises_and_explicit_thickness_propagates() ->
         ipm_magnet_width_m=0.016,
         ipm_bridge_thickness_m=0.0015,
     )
+    assert cfg_ipm.rotor_sleeve is None
     assert cad_ipm.sleeve_thickness_m == 0.0
+
+
+def test_plausibility_warnings_flag_unit_slips_without_raising(tmp_path: Path) -> None:
+    """G5: Key SI fields emit UserWarning unit hints without hard-failing Pydantic validation."""
+    from src.config_loader import check_config_plausibility
+
+    # Example config emits zero warnings
+    cfg_ex = load_design_requirements(EXAMPLE_CFG, warn_plausibility=False)
+    assert check_config_plausibility(cfg_ex) == []
+
+    raw = copy.deepcopy(_load_raw_example())
+    raw["regulatory_envelope"]["max_outer_diameter_m"] = 220.0
+    raw["regulatory_envelope"]["mechanical_airgap_min_m"] = 1.0
+    raw["permanent_magnet"]["remanence_br_20c_t"] = 11.9
+    raw["permanent_magnet"]["remanence_br_tmax_t"] = 11.1
+    raw["permanent_magnet"]["coercivity_hcj_20c_a_m"] = 1800.0
+    raw["permanent_magnet"]["coercivity_hcj_tmax_a_m"] = 990.0
+    raw["permanent_magnet"]["knee_field_hk_tmax_a_m"] = 820.0
+    raw["electrical_operating_limits"]["v_dc_bus_nominal_v"] = 0.8
+    raw["electrical_operating_limits"]["v_dc_bus_min_v"] = 0.65
+    raw["electrical_operating_limits"]["v_dc_bus_max_v"] = 1.0
+    raw["regulatory_envelope"]["base_speed_rpm"] = 7.0
+    raw["regulatory_envelope"]["max_operating_speed_rpm"] = 20.0
+    for op in raw["duty_cycle_and_objectives"]["operating_points"]:
+        op["speed_rpm"] = op["speed_rpm"] / 1000.0
+
+    cfg_path = tmp_path / "slipped.json"
+    cfg_path.write_text(json.dumps(raw), encoding="utf-8")
+    with pytest.warns(UserWarning) as record:
+        load_design_requirements(cfg_path)
+    joined = "\n".join(str(w.message) for w in record)
+    assert "220 m looks like mm, did you mean 0.22 m?" in joined
+    assert "mechanical_airgap_min_m" in joined
+    assert "remanence_br_20c_t" in joined
+    assert "coercivity_hcj_20c_a_m" in joined
+    assert "looks like kV" in joined
+    assert "looks like krpm" in joined
+
+    # Separate Kelvin-slip case (keeps linear Br/HcJ(T_max) positive)
+    raw_k = copy.deepcopy(_load_raw_example())
+    raw_k["regulatory_envelope"]["t_ambient_min_c"] = 253.15
+    raw_k["regulatory_envelope"]["t_ambient_max_c"] = None
+    raw_k["permanent_magnet"]["t_magnet_max_c"] = 493.15
+    raw_k["permanent_magnet"]["max_continuous_temp_c"] = 573.15
+    raw_k["permanent_magnet"]["temp_coef_hcj_pct_per_k"] = -0.10
+    raw_k["permanent_magnet"]["coercivity_hcj_tmax_a_m"] = 948330.0
+    raw_k["permanent_magnet"]["knee_field_hk_tmax_a_m"] = 820000.0
+    raw_k["permanent_magnet"]["remanence_br_tmax_t"] = 0.9929
+    raw_k["rotor_sleeve"]["max_operating_temp_c"] = 513.15
+    raw_k["winding_and_cooling"]["max_winding_hotspot_c"] = 473.15
+    raw_k["winding_and_cooling"]["insulation_temp_class_c"] = 493.15
+    raw_k["winding_and_cooling"]["coolant_inlet_temp_c"] = 338.15
+    cfg_k = tmp_path / "slipped_kelvin.json"
+    cfg_k.write_text(json.dumps(raw_k), encoding="utf-8")
+    with pytest.warns(UserWarning) as record_k:
+        load_design_requirements(cfg_k)
+    joined_k = "\n".join(str(w.message) for w in record_k)
+    assert "looks like Kelvin" in joined_k

@@ -132,11 +132,14 @@ def resolve_material_csv(
     filename: str,
     *,
     allow_upstream_fallback: bool = True,
+    upstream_root: str | Path | None = None,
 ) -> Path | None:
     """Resolve a material CSV in project_root/data/materials/ first, then optional upstream fallback.
 
     In a bootstrapped project (where library_lock.json exists), raises FileNotFoundError if
     `data/materials/<filename>` is listed in library_lock.json but missing on disk.
+    Outside ``templates/project_scaffold/``, implicit ``root.parents[1]`` fallback is disabled;
+    pass ``upstream_root`` explicitly if an upstream fallback is desired.
     """
     root = Path(project_root).resolve()
     local_csv = root / "data" / "materials" / filename
@@ -153,10 +156,23 @@ def resolve_material_csv(
             raise FileNotFoundError(
                 f"Locked material CSV {rel!r} is listed in library_lock.json but missing at {local_csv}"
             )
+        if allow_upstream_fallback and upstream_root is not None:
+            upstream_csv = Path(upstream_root).resolve() / "data" / "materials" / filename
+            if upstream_csv.is_file():
+                return upstream_csv
         return None
 
-    if allow_upstream_fallback and len(root.parents) >= 2:
-        upstream_csv = root.parents[1] / "data" / "materials" / filename
-        if upstream_csv.is_file():
-            return upstream_csv
+    if allow_upstream_fallback:
+        if upstream_root is not None:
+            upstream_csv = Path(upstream_root).resolve() / "data" / "materials" / filename
+            if upstream_csv.is_file():
+                return upstream_csv
+        elif (
+            root.name == "project_scaffold"
+            and root.parent.name == "templates"
+            and len(root.parents) >= 2
+        ):
+            upstream_csv = root.parents[1] / "data" / "materials" / filename
+            if upstream_csv.is_file():
+                return upstream_csv
     return None

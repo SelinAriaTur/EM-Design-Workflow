@@ -11,10 +11,18 @@ Deletes the temporary directory on exit.
 
 from __future__ import annotations
 
+import sys
+
+if sys.version_info < (3, 11):
+    sys.stderr.write(
+        f"Error: Python 3.11+ is required (running {sys.version.split()[0]} via {sys.executable}).\n"
+        "Activate your virtual environment first (e.g. `source .venv/bin/activate`).\n"
+    )
+    raise SystemExit(1)
+
 import argparse
 import shutil
 import subprocess
-import sys
 import tempfile
 import xml.etree.ElementTree as ET
 from pathlib import Path

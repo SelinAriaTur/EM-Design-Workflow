@@ -342,7 +342,10 @@ def test_recoma35e_demag_csv_recoil_drop() -> None:
     project_root = Path(__file__).resolve().parents[1]
     demag_csv = resolve_material_csv(project_root, "arnold_recoma35e_demag.csv")
     if demag_csv is None:
-        pytest.skip("arnold_recoma35e_demag.csv not present in project or upstream data/materials/")
+        pytest.skip(
+            "arnold_recoma35e_demag.csv not locked in project data/materials/ "
+            "(lock with python3 scripts/lock_materials.py add arnold_recoma_35e)"
+        )
     h_g, j_g = load_demag_curve_csv(demag_csv, 200.0)
     assert len(h_g) > 10 and j_g[0] > 1.0
     rec_csv = evaluate_irreversible_recoil_drop(
@@ -358,7 +361,10 @@ def test_n42eh_demag_csv_monotonic_recoil_and_truncation_guard() -> None:
     project_root = Path(__file__).resolve().parents[1]
     n42_csv = resolve_material_csv(project_root, "arnold_n42eh_demag.csv")
     if n42_csv is None:
-        pytest.skip("arnold_n42eh_demag.csv not present in project or upstream data/materials/")
+        pytest.skip(
+            "arnold_n42eh_demag.csv not locked in project data/materials/ "
+            "(lock with python3 scripts/lock_materials.py add arnold_n42eh)"
+        )
     h_165, j_165 = load_demag_curve_csv(n42_csv, 165.0)
     import numpy as np
 
@@ -400,6 +406,21 @@ def test_resolve_material_csv_prefers_project_and_fails_if_locked_missing(tmp_pa
         resolve_material_csv(tmp_path, "locked_missing.csv")
     assert resolve_material_csv(tmp_path, "unselected_other.csv") is None
 
+    # Outside templates/project_scaffold/, implicit root.parents[1] fallback MUST NOT trigger (N5)
+    fake_upstream = tmp_path / "upstream_root"
+    (fake_upstream / "data" / "materials").mkdir(parents=True)
+    up_csv = fake_upstream / "data" / "materials" / "up_only.csv"
+    up_csv.write_text("h_a_m,b_t\n", encoding="utf-8")
+    unrelated = fake_upstream / "other_dir" / "some_proj"
+    unrelated.mkdir(parents=True)
+    assert resolve_material_csv(unrelated, "up_only.csv") is None
+    assert resolve_material_csv(unrelated, "up_only.csv", upstream_root=fake_upstream) == up_csv
+
+    # Inside templates/project_scaffold/, implicit fallback remains active
+    scaffold_like = fake_upstream / "templates" / "project_scaffold"
+    scaffold_like.mkdir(parents=True)
+    assert resolve_material_csv(scaffold_like, "up_only.csv") == up_csv
+
 
 def test_bertotti_real_csv_range_restricted_and_piecewise_fit_quality() -> None:
     """Real shipped core-loss CSVs expose wide-band fit error (>15%) and pass under piecewise bands (<=15%)."""
@@ -410,7 +431,10 @@ def test_bertotti_real_csv_range_restricted_and_piecewise_fit_quality() -> None:
     project_root = Path(__file__).resolve().parents[1]
     no20_csv = resolve_material_csv(project_root, "tatasteel_no20_1350n_core_loss.csv")
     if no20_csv is None:
-        pytest.skip("tatasteel_no20_1350n_core_loss.csv not present in project or upstream data/materials/")
+        pytest.skip(
+            "tatasteel_no20_1350n_core_loss.csv not locked in project data/materials/ "
+            "(lock with python3 scripts/lock_materials.py add tatasteel_no20_1350n)"
+        )
 
     rows = list(csv.DictReader(no20_csv.open(encoding="utf-8")))
     freqs = [float(r["frequency_hz"]) for r in rows]

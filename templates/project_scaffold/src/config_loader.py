@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+import warnings
 from datetime import datetime
 from pathlib import Path
 from typing import Literal, Optional
@@ -21,7 +22,7 @@ class ProjectMetadata(StrictBaseModel):
     project_name: str = Field(min_length=1)
     version: str = Field(min_length=1)
     schema_version: Literal["2.3"]
-    status: Literal["DRAFT", "FROZEN_BASE", "DESIGN_FREEZE"]
+    status: Literal["EXAMPLE", "DRAFT", "FROZEN_BASE", "DESIGN_FREEZE"]
     timestamp_utc: datetime
 
 
@@ -386,9 +387,175 @@ class DesignRequirements(StrictBaseModel):
         return self
 
 
-def load_design_requirements(path: str | Path) -> DesignRequirements:
+def check_config_plausibility(cfg: DesignRequirements) -> list[str]:
+    """Return non-fatal SI unit/range plausibility warnings for key fields.
+
+    These are sanity ranges (not material data) designed to catch order-of-magnitude
+    unit slips such as mm entered as m, kA/m entered as A/m, or Kelvin entered as degC.
+    """
+    issues: list[str] = []
+    env = cfg.regulatory_envelope
+    elec = cfg.electrical_operating_limits
+    stator = cfg.stator_steel
+    rotor = cfg.rotor_core_and_shaft
+    mag = cfg.permanent_magnet
+    sleeve = cfg.rotor_sleeve
+    wind = cfg.winding_and_cooling
+
+    def _warn(path: str, msg: str) -> None:
+        issues.append(f"{path}: {msg}")
+
+    def _check_mm_slip(path: str, val: float | None, *, hi: float, lo: float | None = None, label: str = "m") -> None:
+        if val is None:
+            return
+        if val > hi:
+            _warn(path, f"{val:g} {label} looks like mm, did you mean {val / 1000.0:g} {label}?")
+        elif lo is not None and val < lo:
+            _warn(path, f"{val:g} {label} is unusually small (< {lo:g} {label}); check units.")
+
+    # Lengths (m)
+    _check_mm_slip("regulatory_envelope.max_outer_diameter_m", env.max_outer_diameter_m, hi=5.0, lo=0.01)
+    _check_mm_slip("regulatory_envelope.max_axial_length_m", env.max_axial_length_m, hi=5.0, lo=0.005)
+    _check_mm_slip("regulatory_envelope.stator_housing_radial_thickness_m", env.stator_housing_radial_thickness_m, hi=0.5)
+    _check_mm_slip("regulatory_envelope.non_active_axial_allowance_m", env.non_active_axial_allowance_m, hi=2.0)
+    _check_mm_slip("winding_and_cooling.end_winding_overhang_est_m", wind.end_winding_overhang_est_m, hi=0.5)
+    _check_mm_slip("rotor_core_and_shaft.shaft_outer_diameter_min_m", rotor.shaft_outer_diameter_min_m, hi=2.0)
+    _check_mm_slip("rotor_core_and_shaft.shaft_inner_diameter_m", rotor.shaft_inner_diameter_m, hi=2.0)
+    _check_mm_slip("rotor_core_and_shaft.bearing_span_m", rotor.bearing_span_m, hi=2.0)
+    _check_mm_slip("stator_steel.lamination_thickness_m", stator.lamination_thickness_m, hi=0.005, lo=1e-5)
+    _check_mm_slip("regulatory_envelope.min_steel_lamination_thickness_m", env.min_steel_lamination_thickness_m, hi=0.005, lo=1e-5)
+    _check_mm_slip("winding_and_cooling.slot_liner_thickness_m", wind.slot_liner_thickness_m, hi=0.05)
+    _check_mm_slip("winding_and_cooling.phase_separator_thickness_m", wind.phase_separator_thickness_m, hi=0.05)
+    _check_mm_slip("winding_and_cooling.wedge_height_m", wind.wedge_height_m, hi=0.05)
+    _check_mm_slip("winding_and_cooling.strand_or_bar_height_m", wind.strand_or_bar_height_m, hi=0.05)
+    if sleeve is not None:
+        _check_mm_slip("rotor_sleeve.radial_thickness_m", sleeve.radial_thickness_m, hi=0.05)
+
+    # Air gap (m)
+    _check_mm_slip("regulatory_envelope.mechanical_airgap_min_m", env.mechanical_airgap_min_m, hi=0.02, lo=0.0001)
+
+    # Flux density / Br (T)
+    for path, val, hi, lo in (
+        ("permanent_magnet.remanence_br_20c_t", mag.remanence_br_20c_t, 2.5, 0.05),
+        ("permanent_magnet.remanence_br_tmax_t", mag.remanence_br_tmax_t, 2.5, 0.05),
+        ("stator_steel.b_saturation_knee_t", stator.b_saturation_knee_t, 3.0, 0.1),
+        ("stator_steel.reference_core_loss.b_peak_t", stator.reference_core_loss.b_peak_t, 3.0, 0.1),
+    ):
+        if val > hi:
+            _warn(path, f"{val:g} T looks like kG or mT; did you mean {val / 10.0:g} T (kG) or {val / 1000.0:g} T (mT)?")
+        elif val < lo:
+            _warn(path, f"{val:g} T is unusually low (< {lo:g} T); check units.")
+
+    # Coercivity HcJ / H_k (A/m)
+    for path, val in (
+        ("permanent_magnet.coercivity_hcj_20c_a_m", mag.coercivity_hcj_20c_a_m),
+        ("permanent_magnet.coercivity_hcj_tmax_a_m", mag.coercivity_hcj_tmax_a_m),
+        ("permanent_magnet.knee_field_hk_tmax_a_m", mag.knee_field_hk_tmax_a_m),
+    ):
+        if val is None:
+            continue
+        if val < 10_000.0:
+            _warn(path, f"{val:g} A/m looks like kA/m, did you mean {val * 1000.0:g} A/m?")
+        elif val > 1e7:
+            _warn(path, f"{val:g} A/m is unusually high (> 1e7 A/m); check units.")
+
+    # Temperatures (degC)
+    if env.t_ambient_min_c > 150.0:
+        _warn(
+            "regulatory_envelope.t_ambient_min_c",
+            f"{env.t_ambient_min_c:g} °C looks like Kelvin, did you mean {env.t_ambient_min_c - 273.15:.1f} °C?",
+        )
+    elif env.t_ambient_min_c < -100.0 or env.t_ambient_min_c > 100.0:
+        _warn(
+            "regulatory_envelope.t_ambient_min_c",
+            f"{env.t_ambient_min_c:g} °C is outside typical ambient range [-100, 100] °C; check units.",
+        )
+
+    for path, val, is_inlet in (
+        ("regulatory_envelope.t_ambient_max_c", env.t_ambient_max_c, False),
+        ("winding_and_cooling.coolant_inlet_temp_c", wind.coolant_inlet_temp_c, True),
+        ("permanent_magnet.t_magnet_max_c", mag.t_magnet_max_c, False),
+        ("permanent_magnet.max_continuous_temp_c", mag.max_continuous_temp_c, False),
+        ("winding_and_cooling.max_winding_hotspot_c", wind.max_winding_hotspot_c, False),
+        ("winding_and_cooling.insulation_temp_class_c", wind.insulation_temp_class_c, False),
+        ("rotor_sleeve.max_operating_temp_c", sleeve.max_operating_temp_c if sleeve is not None else None, False),
+    ):
+        if val is None:
+            continue
+        if val > 400.0:
+            _warn(path, f"{val:g} °C looks like Kelvin, did you mean {val - 273.15:.1f} °C?")
+        elif is_inlet and (val < -60.0 or val > 180.0):
+            _warn(path, f"{val:g} °C is outside typical coolant inlet range [-60, 180] °C; check units.")
+        elif not is_inlet and path != "regulatory_envelope.t_ambient_max_c" and val < 0.0:
+            _warn(path, f"{val:g} °C is below 0 °C for a maximum temperature limit; check units.")
+
+    # Voltages (V)
+    for path, val, lo, hi in (
+        ("electrical_operating_limits.v_dc_bus_min_v", elec.v_dc_bus_min_v, 10.0, 20_000.0),
+        ("electrical_operating_limits.v_dc_bus_nominal_v", elec.v_dc_bus_nominal_v, 10.0, 20_000.0),
+        ("electrical_operating_limits.v_dc_bus_max_v", elec.v_dc_bus_max_v, 10.0, 20_000.0),
+        ("electrical_operating_limits.pdiv_min_v_pk", elec.pdiv_min_v_pk, 50.0, 50_000.0),
+    ):
+        if val < lo:
+            _warn(path, f"{val:g} V looks like kV, did you mean {val * 1000.0:g} V?")
+        elif val > hi:
+            _warn(path, f"{val:g} V is unusually high (> {hi:g} V); check units.")
+
+    # Speeds (RPM) & overspeed factor
+    speed_checks: list[tuple[str, float]] = [
+        ("regulatory_envelope.base_speed_rpm", env.base_speed_rpm),
+        ("regulatory_envelope.max_operating_speed_rpm", env.max_operating_speed_rpm),
+    ]
+    for idx, op in enumerate(cfg.duty_cycle_and_objectives.operating_points):
+        speed_checks.append((f"duty_cycle_and_objectives.operating_points[{idx}].speed_rpm", op.speed_rpm))
+    for path, val in speed_checks:
+        if val < 50.0:
+            _warn(path, f"{val:g} RPM looks like krpm, did you mean {val * 1000.0:g} RPM?")
+        elif val > 250_000.0:
+            _warn(path, f"{val:g} RPM is unusually high (> 250000 RPM); check units.")
+    if env.overspeed_factor > 3.0:
+        _warn(
+            "regulatory_envelope.overspeed_factor",
+            f"{env.overspeed_factor:g} looks like a percentage, did you mean {env.overspeed_factor / 100.0:g}?",
+        )
+
+    # Densities (kg/m^3), current density (A/m^2), and stresses (Pa)
+    for path, val in (
+        ("stator_steel.mass_density_kg_m3", stator.mass_density_kg_m3),
+        ("permanent_magnet.mass_density_kg_m3", mag.mass_density_kg_m3),
+        ("rotor_core_and_shaft.mass_density_kg_m3", rotor.mass_density_kg_m3),
+    ):
+        if val < 100.0:
+            _warn(path, f"{val:g} kg/m^3 looks like g/cm^3, did you mean {val * 1000.0:g} kg/m^3?")
+
+    if wind.max_current_density_a_m2 < 1000.0:
+        _warn(
+            "winding_and_cooling.max_current_density_a_m2",
+            f"{wind.max_current_density_a_m2:g} A/m^2 looks like A/mm^2, did you mean {wind.max_current_density_a_m2 * 1e6:g} A/m^2?",
+        )
+
+    for path, val in (
+        ("rotor_core_and_shaft.yield_strength_pa", rotor.yield_strength_pa),
+        ("rotor_core_and_shaft.shaft_yield_strength_pa", rotor.shaft_yield_strength_pa),
+        ("rotor_sleeve.allowable_hoop_stress_pa", sleeve.allowable_hoop_stress_pa if sleeve is not None else None),
+    ):
+        if val is not None and val < 1e5:
+            _warn(path, f"{val:g} Pa looks like MPa, did you mean {val * 1e6:g} Pa?")
+
+    return issues
+
+
+def load_design_requirements(
+    path: str | Path,
+    *,
+    warn_plausibility: bool = True,
+) -> DesignRequirements:
     """Load and strictly validate a v2.3 design_requirements.json file."""
     cfg_path = Path(path)
     with cfg_path.open("r", encoding="utf-8") as f:
         raw = json.load(f)
-    return DesignRequirements.model_validate(raw)
+    cfg = DesignRequirements.model_validate(raw)
+    if warn_plausibility:
+        for msg in check_config_plausibility(cfg):
+            warnings.warn(msg, UserWarning, stacklevel=2)
+    return cfg

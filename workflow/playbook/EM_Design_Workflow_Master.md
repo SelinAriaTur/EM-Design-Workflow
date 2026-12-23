@@ -27,7 +27,7 @@ Modern high-power-density radial-flux PM machine engineering balances regulatory
 ### Source-of-Truth Handoff Rule
 
 1. **Upstream Library Check:** Always check `EM-Design-Workflow/data/materials/catalog.yaml` and `datasheets/` first before running external datasheet searches.
-2. **Day-1 Project Bootstrap:** Bootstrap the downstream project Git repo at **Stage 1, Step 1** via `scripts/init_project.py --target ../<project-repo> --project-name <Project_Name> --init-git` (with no `--materials` yet, or `--all-materials`). Run Stages 1–7 inside that single Antigravity workspace. Drop every new PDF into `docs/references/inbox/` and run `python3 scripts/ingest_references.py` to place it and update `docs/references/references_links.yaml` (use `--reject` to retire one).
+- **Day-1 Project Bootstrap:** Bootstrap the downstream project Git repo at **Stage 1, Step 1** via `scripts/init_project.py --target ../<project-repo> --project-name <Project_Name> --init-git` (optionally `--create-venv`). This copies the playbook and individual prompts into `docs/workflow/`, creates `docs/mission_brief.md` and `docs/workflow/catalog_summary.md`, and registers Antigravity workspace skills (`.agents/skills/prompt-*/SKILL.md`). Run Stages 1–7 inside that single Antigravity workspace (`python3 scripts/status.py` reports the current stage, next prompt, and blockers). Drop every new PDF into `docs/references/inbox/` and run `python3 scripts/ingest_references.py` to place it and update `docs/references/references_links.yaml` (use `--reject` to retire one).
 3. **Structured Reference Corpus & Baseline Docs (Stages 1–2):** Active regulatory PDFs live in `docs/references/regulations/`, candidate supplier PDFs in `docs/references/datasheets/`, agent-drafted/human-approved baseline assumptions in `docs/references/assumptions/`, superseded/discarded docs in `docs/references/rejected/`, and incoming PDFs in `docs/references/inbox/`. Folders (`.gitkeep`), assumption specs, and the provenance manifest `docs/references/references_links.yaml` are Git-tracked, while third-party PDFs stay local (gitignored) and are managed via `scripts/ingest_references.py`. `docs/Baseline_Requirements_Master.md` is edited directly in place.
 4. **Material Lock, Frozen Contract & Initial Commit (Stages 2–3 / Gates 2–3):** Lock selected materials (and standards, if registered in `catalog.yaml`) via `scripts/init_project.py --target ../<project-repo> --update-materials --materials <ids...> [--standards <ids...>]` (carrying over prior selections for any omitted flag, updating `library_lock.json`, moving locked PDFs within `docs/references/` to `datasheets/`, `regulations/`, or `rejected/`, and syncing `docs/references/references_links.yaml` without overwriting `docs/Baseline_Requirements_Master.md`, `config/design_requirements.json`, `src/`, or `tests/`; see [Migrating projects bootstrapped before v2.3](../../README.md#migrating-projects-bootstrapped-before-v23) for older repos), write and validate `config/design_requirements.json` (Schema v2.3, raw SI units, 12 required top-level keys) directly against `config/design_requirements.schema.json` and `src/config_loader.py`, and commit the **Gate 3** baseline.
 5. **Local Deterministic Execution (Stages 4–7):** Continue in the same Antigravity workspace using strictly local version-controlled files (`config/design_requirements.json`, `docs/references/`, `data/materials/`, `library_lock.json`). Any requirement change enters via an updated JSON, re-validated tests, and a Git commit.
@@ -64,8 +64,8 @@ Define the operating domain, synthesize homologation constraints, capture the we
 *Workspace Note:* Bootstrap the project repo on Day 1 (`scripts/init_project.py --target ../<project-repo> --project-name <Project_Name> --init-git`, with no `--materials` yet or `--all-materials`) and run Stages 1–7 in one Antigravity workspace. Drop new PDFs into `docs/references/inbox/` and run `python3 scripts/ingest_references.py` (use `--reject` to retire one).
 
 #### Step-by-Step Actions
-1. **[Human or AI-agent-assisted]** Bootstrap the project repo on Day 1 using `scripts/init_project.py`.
-2. **[Prompt 1.1]** Run Antigravity web discovery to identify applicable regulatory bodies, chassis packaging constraints (package OD vs. housing/jacket wall), cold ambient floor (`t_ambient_min_c`), inverter DC-link voltage bounds (`V_dc_min` sag, `V_dc_nom`, `V_dc_max`), base/peak speeds, duty-cycle thermal boundaries, and the *Pre-Gate 1 Open-Decisions & Missing-Inputs Table*.
+1. **[Human or AI-agent-assisted]** Bootstrap the project repo on Day 1 using `scripts/init_project.py`, then fill in `docs/mission_brief.md` (and check progress anytime with `python3 scripts/status.py`).
+2. **[Prompt 1.1]** Run `docs/workflow/prompts/1.1_mission_discovery.md` (say `"Run Prompt 1.1"` or `/prompt-1-1`) to identify applicable regulatory bodies, chassis packaging constraints (package OD vs. housing/jacket wall), cold ambient floor (`t_ambient_min_c`), inverter DC-link voltage bounds (`V_dc_min` sag, `V_dc_nom`, `V_dc_max`), base/peak speeds, duty-cycle thermal boundaries, and the *Pre-Gate 1 Open-Decisions & Missing-Inputs Table*.
 3. **[Human or AI-agent-assisted]** Gather primary, authoritative PDFs (checking `EM-Design-Workflow/standards_and_regs/` first) via `docs/references/inbox/`, and handle missing proprietary inputs:
    - Agent downloads publicly available PDFs on the Prompt 1.1 list into `docs/references/inbox/`; the user drops paywalled standards (e.g., licensed IEC/ISO), proprietary OEM specs, or customer duty-cycle profiles into `docs/references/inbox/` too.
    - Agent runs `python3 scripts/ingest_references.py` to verify, rename, file each PDF into `docs/references/regulations/` or `docs/references/datasheets/`, update `docs/references/references_links.yaml`, and verify `tests/test_references_links.py`.
@@ -80,14 +80,9 @@ Define the operating domain, synthesize homologation constraints, capture the we
 
 ```text
 # Prompt 1.1: Antigravity - Mission & Boundary Discovery
-Act as a principal electric powertrain engineer supporting an experienced machine-design peer. We are initiating the specification of a radial-flux permanent magnet synchronous machine (PMSM). Skip textbook explanations and focus strictly on project-specific discovery for the mission below.
+Act as a principal electric powertrain engineer supporting an experienced machine-design peer. We are initiating the specification of a radial-flux permanent magnet synchronous machine (PMSM). Skip textbook explanations and focus strictly on project-specific discovery for the mission defined in docs/mission_brief.md.
 
-[MISSION CONTEXT — FILL BEFORE RUNNING]
-- Application & Duty Class: <e.g., EV axle traction, motorsport MGU, aerospace propulsor, industrial high-speed drive>
-- Power / Torque / Speed Class: <e.g., ___ kW cont / ___ kW peak, base ___ RPM, max ___ RPM, overspeed factor ___>
-- DC-Bus Voltage & Inverter Class: <e.g., ___ V nominal (___ V low-SOC sag .. ___ V max), SiC / IGBT, target f_sw ___ kHz>
-- Regulatory Body / Governing Sector: <e.g., UNECE/ISO/IEC traction, motorsport technical regs, DO-160/aerospace, industrial>
-- Known Packaging, Ambient & Cooling Constraints: <e.g., max OD ___ mm, max length ___ mm, mass cap ___ kg, t_ambient_min ___ degC, altitude ___ m, coolant ___>
+Read docs/mission_brief.md first. If docs/mission_brief.md is missing or still contains unfilled <...> / ___ placeholders, pause and ask the user to fill in those mission details before running web discovery.
 
 Use live web search to deliver three concise, actionable outputs:
 1. Primary Standards & Regulatory PDF Acquisition List (for Stage 1 Step 3 collection into docs/references/inbox/):
@@ -154,8 +149,8 @@ Select the stator electrical steel, rotor core/hub & shaft geometry/materials, p
 *Primary Tools:* Antigravity (Web Search + Local PDF Reading), `EM-Design-Workflow` (`data/materials/catalog.yaml`, `datasheets/`, `scripts/init_project.py`).
 
 #### Step-by-Step Actions
-1. **[Local Check / AI agent]** Inspect `EM-Design-Workflow/data/materials/catalog.yaml` and `datasheets/` to identify already-curated PDFs and digitized SI CSVs.
-2. **[Prompt 2.1]** Run Antigravity web discovery only for candidate materials, rotor shaft/hub alloys, sleeve composites, or conductor/insulation datasheets not yet verified in `EM-Design-Workflow`.
+1. **[Local Check / AI agent]** Inspect `docs/workflow/catalog_summary.md` (the project's pinned catalog listing; run `python3 scripts/lock_materials.py list` to refresh from upstream) to identify already-curated PDFs and digitized SI CSVs.
+2. **[Prompt 2.1]** Run `docs/workflow/prompts/2.1_material_discovery.md` (`"Run Prompt 2.1"` or `/prompt-2-1`) only for candidate materials, rotor shaft/hub alloys, sleeve composites, or conductor/insulation datasheets not yet listed as covered in `docs/workflow/catalog_summary.md`.
 3. **[Human or AI-agent-assisted]** Acquire any missing official manufacturer engineering PDFs into `docs/references/inbox/` and run `python3 scripts/ingest_references.py` (and log reusable public supplier PDFs upstream by dropping them into `EM-Design-Workflow/datasheets/inbox/` and running `python3 scripts/add_datasheet.py`), flagging only portal-gated/NDA datasheets for manual download:
    - Stator Steels: Thin-gauge Si-Fe (0.05–0.20 mm, e.g., JFE Super Core, NO10/NO20) vs. Co-Fe (`VACODUR 49`, `VACOFLUX 48`, `Hiperco 50`).
    - Rotor Core & Shaft: High-yield electrical steel (`VACODUR 49` / high-strength Si-Fe) vs. non-magnetic Ti/steel hub + solid or hollow cooling-bore shaft (`shaft_inner_diameter_m`, `shaft_outer_diameter_min_m`).
@@ -165,7 +160,7 @@ Select the stator electrical steel, rotor core/hub & shaft geometry/materials, p
 4. **[Prompt 2.2]** Execute the Antigravity Material & Radial-Flux Topology Trade-Off Brief over active files in `docs/references/{regulations,assumptions,datasheets}/`.
 5. **[Prompt 2.3]** Patch `docs/Baseline_Requirements_Master.md` Section 5 directly in place to Baseline v2 (raw SI units + `catalog_id`).
 6. **[Human or AI-agent-assisted]** Retire rejected candidate datasheets with `python3 scripts/ingest_references.py --reject <path>` and lock final selected materials into `library_lock.json` via:
-   `python3 scripts/init_project.py --target ../<project-repo> --update-materials --materials <ids...> [--standards <ids...>]`
+   `python3 scripts/lock_materials.py set <ids...>` (or upstream `python3 scripts/init_project.py --target ../<project-repo> --update-materials --materials <ids...> [--standards <ids...>]`).
    *(Optional `--standards` applies only when standards are registered in `catalog.yaml`; omitting it carries over any previously locked standards. For older projects, see [Migrating projects bootstrapped before v2.3](../../README.md#migrating-projects-bootstrapped-before-v23).)*
 
 **SEARCH TRIGGER:** Pause if candidate materials lack datasheet coverage in `EM-Design-Workflow/datasheets/`: (1) B-H saturation profiles beyond 1.8 T and core loss build/edge-effect factors, (2) rotor core/hub yield strength, Young's modulus, and CTE, (3) 2nd-quadrant demag curves across `t_ambient_min_c` to `t_magnet_max_c`, (4) **composite laminate** hoop allowable stress, modulus, and hoop CTE for inner-rotor SPM sleeves (never substitute bare fiber strand tensile strength), or (5) PDIV / corona endurance under SiC PWM `dV/dt`.
@@ -174,12 +169,11 @@ Select the stator electrical steel, rotor core/hub & shaft geometry/materials, p
 
 ```text
 # Prompt 2.1: Antigravity - Gap-Filling Material & Datasheet Discovery
-Act as a senior materials and electric machine engineer. We already maintain a curated, digitized library of supplier PDFs and SI CSVs in EM-Design-Workflow (data/materials/catalog.yaml). Query ONLY for candidate materials, missing curve regimes, or ancillary components NOT yet covered by our curated library for this specific project.
+Act as a senior materials and electric machine engineer. We already maintain a curated, digitized library of supplier PDFs and SI CSVs cataloged in docs/workflow/catalog_summary.md (pinned from EM-Design-Workflow). Query ONLY for candidate materials, missing curve regimes, or ancillary components NOT yet covered by our curated library for this specific project.
 
-[STAGE 1 CONSTRAINTS & CATALOG-GAP INPUT — FILL BEFORE RUNNING]
-- Locked Stage 1 Constraints: <banned_materials, min_steel_lamination_thickness_m, t_ambient_min_c .. T_max, V_dc_max / PDIV, cooling restrictions, speed / tip-speed class>
-- Already Covered in EM-Design-Workflow/data/materials/catalog.yaml: run `python3 ../EM-Design-Workflow/scripts/init_project.py --list-catalog` and treat its output as the covered set
-- Specific Catalog Gaps to Fill: <e.g., >1 kHz Co-Fe core loss, higher-HcJ GBD NdFeB, BMI/epoxy laminate coupon knockdown & cure_temp_c, alternative coolant, specific SiC module R_th/SOA>
+Before searching, read these two local project files directly:
+- Locked Stage 1 Constraints: docs/Baseline_Requirements_Master.md (Sections 2–4 and Appendix A: banned materials, min lamination thickness, t_ambient_min_c..T_max, V_dc_max/PDIV, cooling restrictions, speed/tip-speed class)
+- Already Covered Material Set: docs/workflow/catalog_summary.md (treat every entry listed there as already covered; optionally check live upstream additions with `python3 scripts/lock_materials.py list`)
 
 Using live web search, provide gap-filling candidate options, missing technical parameters, and exact official PDF datasheet search queries across all 6 subsystem categories (omitting textbook comparisons of grades already listed as covered above):
 1. Stator & Rotor Electrical Steel: Missing high-frequency core-loss (>1 kHz), stacking factor (k_st), electrical resistivity, yield/modulus/CTE, or thin-gauge (<min_steel_lamination_thickness_m compliant) grades.

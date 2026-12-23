@@ -1235,7 +1235,22 @@ def test_downstream_config_loader_validates_project_config(tmp_path: Path) -> No
     assert pre.returncode == 0, pre.stdout + "\n" + pre.stderr
     assert "config/design_requirements.json not written yet (required at Gate 3)" in pre.stdout
 
+    # G5: copying design_requirements.example.json unchanged (status='EXAMPLE') must FAIL Gate 3
     proj_cfg.write_text(example_cfg.read_text(encoding="utf-8"), encoding="utf-8")
+    ex_fail = subprocess.run(
+        [sys.executable, "-m", "pytest", "tests/test_config_loader.py", "-q"],
+        cwd=target,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert ex_fail.returncode != 0
+    assert "EXAMPLE" in (ex_fail.stdout + ex_fail.stderr)
+
+    # Setting status to 'FROZEN_BASE' passes Gate 3
+    raw_frozen = json.loads(example_cfg.read_text(encoding="utf-8"))
+    raw_frozen["project_metadata"]["status"] = "FROZEN_BASE"
+    proj_cfg.write_text(json.dumps(raw_frozen, indent=2) + "\n", encoding="utf-8")
 
     ok = subprocess.run(
         [sys.executable, "-m", "pytest", "tests/test_config_loader.py", "-rs"],
@@ -2186,4 +2201,258 @@ def test_bootstrap_gitignores_inbox_pdfs(tmp_path: Path) -> None:
         check=False,
     )
     assert chk.returncode == 0
+
+
+def test_workflow_bundle_mission_brief_skills_and_refresh_flag(tmp_path: Path) -> None:
+    """G1/G2/G7/N2: Bootstrap copies workflow, prompts, mission brief, skills, makes Day-1 commit, prints real path."""
+    target = tmp_path / "wf_bundle_proj"
+    res = subprocess.run(
+        [
+            sys.executable,
+            str(INIT_SCRIPT),
+            "--target",
+            str(target),
+            "--project-name",
+            "Bundle_PMSM",
+            "--init-git",
+            "--allow-dirty",
+        ],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode == 0, res.stderr
+    # N2: real resolved path, never "<target>"
+    assert str(target.resolve()) in res.stdout
+    assert "<target>" not in res.stdout
+
+    # G1: workflow bundle files exist and are tracked in scaffold_files
+    assert (target / "docs" / "workflow" / "EM_Design_Workflow_Master.md").is_file()
+    assert (target / "docs" / "workflow" / "prompts" / "1.1_mission_discovery.md").is_file()
+    assert (target / "docs" / "workflow" / "prompts" / "1.2_compliance_matrix.md").is_file()
+    assert (target / "docs" / "workflow" / "prompts" / "README.md").is_file()
+    assert (target / "docs" / "workflow" / "catalog_summary.md").is_file()
+    assert (target / "docs" / "mission_brief.md").is_file()
+    assert "Bundle_PMSM" in (target / "docs" / "mission_brief.md").read_text(encoding="utf-8")
+    assert (target / ".agents" / "skills" / "prompt-1-1" / "SKILL.md").is_file()
+    assert (target / ".agents" / "skills" / "prompt-7-4" / "SKILL.md").is_file()
+
+    p11_text = (target / "docs" / "workflow" / "prompts" / "1.1_mission_discovery.md").read_text(encoding="utf-8")
+    assert "docs/mission_brief.md" in p11_text
+    assert "[MISSION CONTEXT — FILL BEFORE RUNNING]" not in p11_text
+    p21_text = (target / "docs" / "workflow" / "prompts" / "2.1_material_discovery.md").read_text(encoding="utf-8")
+    assert "docs/workflow/catalog_summary.md" in p21_text
+    assert "../EM-Design-Workflow/scripts/init_project.py" not in p21_text
+
+    lock = json.loads((target / "library_lock.json").read_text(encoding="utf-8"))
+    sf_paths = {e["target_path"] for e in lock["scaffold_files"]}
+    assert "docs/workflow/EM_Design_Workflow_Master.md" in sf_paths
+    assert "docs/workflow/prompts/1.2_compliance_matrix.md" in sf_paths
+    assert "docs/mission_brief.md" in sf_paths
+    assert ".agents/skills/prompt-1-1/SKILL.md" in sf_paths
+
+    # G7: Day-1 initial commit created
+    log_msg = subprocess.check_output(
+        ["git", "log", "-1", "--pretty=%s"], cwd=target, text=True
+    ).strip()
+    assert log_msg.startswith("Day 1: bootstrap from EM-Design-Workflow@")
+
+    # G2: status.py on fresh bootstrap reports Stage 1 Prompt 1.1
+    st_res = subprocess.run(
+        [sys.executable, "scripts/status.py"],
+        cwd=target,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert st_res.returncode == 0, st_res.stderr
+    assert st_res.stdout.startswith("Stage 1 – next: Prompt 1.1 (docs/workflow/prompts/1.1_mission_discovery.md)")
+
+    # G1: --update-materials never refreshes docs/workflow/ silently
+    p12 = target / "docs" / "workflow" / "prompts" / "1.2_compliance_matrix.md"
+    p12.write_text("# local customization\n", encoding="utf-8")
+    upd_silent = subprocess.run(
+        [
+            sys.executable,
+            str(INIT_SCRIPT),
+            "--target",
+            str(target),
+            "--update-materials",
+            "--materials",
+            "vac_vacodur_49",
+            "--allow-dirty",
+        ],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert upd_silent.returncode == 0, upd_silent.stderr
+    assert p12.read_text(encoding="utf-8") == "# local customization\n"
+
+    # Explicit --refresh-workflow refreshes docs/workflow/ and updates scaffold_files hash
+    upd_ref = subprocess.run(
+        [
+            sys.executable,
+            str(INIT_SCRIPT),
+            "--target",
+            str(target),
+            "--update-materials",
+            "--refresh-workflow",
+            "--allow-dirty",
+        ],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert upd_ref.returncode == 0, upd_ref.stderr
+    assert "# Prompt 1.2:" in p12.read_text(encoding="utf-8")
+
+
+def test_list_catalog_grouped_and_update_validates_before_removal_log(tmp_path: Path) -> None:
+    """G3: --list-catalog groups by category with CSV-ready tags; unknown IDs suggest difflib matches before removal logs."""
+    cat_res = subprocess.run(
+        [sys.executable, str(INIT_SCRIPT), "--list-catalog"],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert cat_res.returncode == 0
+    assert "[laminations]" in cat_res.stdout
+    assert "CSV-ready" in cat_res.stdout
+    assert "Standards / Regulations: none registered" in cat_res.stdout
+
+    target = tmp_path / "g3_proj"
+    boot = subprocess.run(
+        [
+            sys.executable,
+            str(INIT_SCRIPT),
+            "--target",
+            str(target),
+            "--project-name",
+            "G3_Proj",
+            "--materials",
+            "vac_vacodur_49",
+            "--allow-dirty",
+        ],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert boot.returncode == 0, boot.stderr
+
+    # Invalid replacement ID must NOT print "Removed material:" and must suggest close match
+    bad_upd = subprocess.run(
+        [
+            sys.executable,
+            str(INIT_SCRIPT),
+            "--target",
+            str(target),
+            "--update-materials",
+            "--materials",
+            "vac_vacodur_99",
+            "--allow-dirty",
+        ],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert bad_upd.returncode != 0
+    assert "Removed material:" not in bad_upd.stderr
+    assert "Did you mean" in bad_upd.stderr
+    assert "vac_vacodur_49" in bad_upd.stderr
+    assert "dow_dowtherm_sr1_50pct" not in bad_upd.stderr  # does not dump all IDs
+
+    # --dry-run prints plan without modifying library_lock.json
+    lock_before = (target / "library_lock.json").read_text(encoding="utf-8")
+    dry = subprocess.run(
+        [
+            sys.executable,
+            str(INIT_SCRIPT),
+            "--target",
+            str(target),
+            "--update-materials",
+            "--materials",
+            "arnold_recoma_35e",
+            "--dry-run",
+            "--allow-dirty",
+        ],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert dry.returncode == 0, dry.stderr
+    assert "[DRY RUN]" in dry.stdout
+    assert "Remove mat   : vac_vacodur_49" in dry.stdout
+    assert (target / "library_lock.json").read_text(encoding="utf-8") == lock_before
+
+
+def test_absent_link_only_warning_points_to_inbox_ingest(tmp_path: Path, capsys) -> None:
+    """G4: absent link-only PDF warning tells user to drop into docs/references/inbox/ and run ingest_references.py."""
+    import scripts.init_project as init_mod
+
+    mats = {
+        "m_pub": {"source_pdf": "datasheets/laminations/Absent_Pub.pdf", "curves": {}},
+    }
+    links = {
+        "datasheets/laminations/Absent_Pub.pdf": {
+            "url": "https://example.org/absent.pdf",
+            "access": "public_direct",
+            "sha256": "0" * 64,
+        }
+    }
+    _, link_only = init_mod._resolve_copy_plan(["m_pub"], [], mats, {}, links)
+    err = capsys.readouterr().err
+    assert len(link_only) == 1
+    assert "docs/references/inbox/" in err
+    assert "python3 scripts/ingest_references.py" in err
+    assert "--fetch" in err
+
+
+def test_decision_gates_all_tagged_auto_or_human() -> None:
+    """G2: Every top-level `- [ ]` criterion in DECISION_GATES.md is tagged [auto] or [human]."""
+    import re
+
+    gates_text = (REPO_ROOT / "workflow" / "checklists" / "DECISION_GATES.md").read_text(encoding="utf-8")
+    top_items = [ln for ln in gates_text.splitlines() if ln.startswith("- [ ]")]
+    assert top_items
+    untagged = [ln for ln in top_items if not re.match(r"^- \[ \] `\[(auto|human)\]` ", ln)]
+    assert untagged == [], f"Untagged DECISION_GATES.md items: {untagged}"
+
+
+def test_create_venv_runs_post_rename_and_excluded_from_git(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """N4: --create-venv runs after staging rename so .venv never enters scaffold_files or Git commit."""
+    import scripts.init_project as init_mod
+
+    called_targets: list[Path] = []
+
+    def _fake_create_venv(t: Path) -> tuple[bool, str]:
+        called_targets.append(t)
+        (t / ".venv").mkdir(exist_ok=True)
+        return True, "Created .venv via fake"
+
+    monkeypatch.setattr(init_mod, "_create_project_venv", _fake_create_venv)
+    target = tmp_path / "venv_proj"
+    lock_payload = init_mod.bootstrap_project(
+        target=target,
+        project_name="Venv_Proj",
+        material_ids=[],
+        standard_ids=[],
+        init_git=True,
+        allow_dirty=True,
+        create_venv=True,
+    )
+    assert called_targets == [target]
+    assert lock_payload.get("venv_created") is True
+    assert all(not e["target_path"].startswith(".venv/") for e in lock_payload["scaffold_files"])
+    tracked = subprocess.check_output(["git", "ls-files"], cwd=target, text=True)
+    assert ".venv/" not in tracked
 

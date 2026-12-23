@@ -34,6 +34,10 @@ def _init_project_dir(tmp_path: Path, name: str = "proj") -> Path:
     tests_dst = proj / "tests"
     tests_dst.mkdir(parents=True, exist_ok=True)
     shutil.copy2(SCAFFOLD_ROOT / "tests" / "test_references_links.py", tests_dst / "test_references_links.py")
+    src_dst = proj / "src"
+    src_dst.mkdir(parents=True, exist_ok=True)
+    (src_dst / "__init__.py").write_text("", encoding="utf-8")
+    shutil.copy2(SCAFFOLD_ROOT / "src" / "reference_utils.py", src_dst / "reference_utils.py")
     return proj
 
 
@@ -422,4 +426,171 @@ def test_reject_warns_for_link_only_lock_and_resolves_cwd_relative_path(
     assert "library_lock.json" in captured.err
     assert not pdf.exists()
     assert (proj / "docs" / "references" / "rejected" / "VAC_LinkOnly_020mm.pdf").is_file()
+
+
+def test_empty_inbox_skips_pytest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """G6: Empty inbox returns 0 without running pytest."""
+    proj = _init_project_dir(tmp_path, "proj_empty_inbox")
+    called = False
+
+    def _fail_if_called(_root: Path) -> int:
+        nonlocal called
+        called = True
+        return 99
+
+    monkeypatch.setattr(ir, "_run_references_test", _fail_if_called)
+    rc = ir.main(["--project-root", str(proj), "--upstream", str(tmp_path / "none")])
+    assert rc == 0
+    assert not called
+    assert "No PDFs found" in capsys.readouterr().out
+
+
+def test_missing_all_flags_reported_together_and_title_suggested(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """G6: Missing --kind, --title, --issuer are reported together; PDF /Title is suggested only."""
+    proj = _init_project_dir(tmp_path, "proj_all_missing")
+    pdf = proj / "docs" / "references" / "inbox" / "mystery.pdf"
+    _make_pdf(pdf, b"%PDF-1.4\n<< /Title (Sample Standard Spec) >>\n" + b"x" * 1200)
+
+    rc = ir.main(["--project-root", str(proj), "--upstream", str(tmp_path / "none")])
+    err = capsys.readouterr().err
+    assert rc == 1
+    assert "--kind" in err and "--title" in err and "--issuer" in err
+    assert "Sample Standard Spec" in err
+    assert "suggested from PDF /Title" in err
+    assert pdf.is_file()
+
+
+def test_batch_files_matched_and_lists_all_unmatched_and_uses_mtime(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """G6/N6: Batch mode files SHA-matched PDFs, reports every unmatched PDF, and uses file mtime."""
+    import os
+
+    proj = _init_project_dir(tmp_path, "proj_batch")
+    upstream = tmp_path / "EM-Design-Workflow"
+    (upstream / "datasheets").mkdir(parents=True, exist_ok=True)
+
+    matched_pdf = proj / "docs" / "references" / "inbox" / "matched.pdf"
+    sha_m = _make_pdf(matched_pdf, b"%PDF-1.4\n%matched\n" + b"m" * 1200)
+    past_ts = dt.datetime(2025, 3, 14, 12, 0, tzinfo=dt.timezone.utc).timestamp()
+    os.utime(matched_pdf, (past_ts, past_ts))
+
+    unm1 = proj / "docs" / "references" / "inbox" / "unmatched_a.pdf"
+    unm2 = proj / "docs" / "references" / "inbox" / "unmatched_b.pdf"
+    _make_pdf(unm1, b"%PDF-1.4\n%unm1\n" + b"1" * 1200)
+    _make_pdf(unm2, b"%PDF-1.4\n%unm2\n" + b"2" * 1200)
+
+    (upstream / "datasheets" / "datasheet_links.yaml").write_text(
+        yaml.safe_dump(
+            [
+                {
+                    "path": "datasheets/laminations/ACME_Matched.pdf",
+                    "supplier": "ACME",
+                    "product": "Matched Grade",
+                    "url": "https://example.org/matched.pdf",
+                    "access": "public_direct",
+                    "url_checked_on": None,
+                    "sha256": sha_m,
+                    "online_matches_local": None,
+                    "note": None,
+                }
+            ],
+            sort_keys=False,
+        ),
+        encoding="utf-8",
+    )
+
+    rc = ir.main(["--project-root", str(proj), "--upstream", str(upstream)])
+    err = capsys.readouterr().err
+    assert rc == 1
+    assert not matched_pdf.exists()
+    assert (proj / "docs" / "references" / "datasheets" / "ACME_Matched.pdf").is_file()
+    assert unm1.is_file() and unm2.is_file()
+    assert "unmatched_a.pdf" in err and "unmatched_b.pdf" in err
+
+    entries = {
+        e["path"]: e
+        for e in yaml.safe_load((proj / "docs" / "references" / "references_links.yaml").read_text(encoding="utf-8"))
+    }
+    assert str(entries["docs/references/datasheets/ACME_Matched.pdf"]["retrieved_on"]) == "2025-03-14"
+
+
+def test_fetch_verifies_sha_and_sets_checked_only_on_match(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """G4: --fetch sets url_checked_on/online_matches_local ONLY on SHA match; mismatches stay in inbox."""
+    proj = _init_project_dir(tmp_path, "proj_fetch")
+    upstream = tmp_path / "EM-Design-Workflow"
+    (upstream / "datasheets").mkdir(parents=True, exist_ok=True)
+
+    good_bytes = b"%PDF-1.4\n%good-fetch\n" + b"g" * 1200
+    good_sha = hashlib.sha256(good_bytes).hexdigest()
+    bad_expected_sha = "a" * 64
+
+    (proj / "library_lock.json").write_text(
+        json.dumps(
+            {
+                "upstream_repo": "EM-Design-Workflow",
+                "files": [],
+                "link_only_pdfs": [
+                    {
+                        "origin": "pdf:good_mat",
+                        "source_path": "datasheets/laminations/Good.pdf",
+                        "target_path": "docs/references/datasheets/Good.pdf",
+                        "url": "https://example.org/good.pdf",
+                        "access": "public_direct",
+                        "expected_sha256": good_sha,
+                    },
+                    {
+                        "origin": "pdf:bad_mat",
+                        "source_path": "datasheets/laminations/Bad.pdf",
+                        "target_path": "docs/references/datasheets/Bad.pdf",
+                        "url": "https://example.org/bad.pdf",
+                        "access": "public_direct",
+                        "expected_sha256": bad_expected_sha,
+                    },
+                    {
+                        "origin": "pdf:reg_mat",
+                        "source_path": "datasheets/magnets/Reg.pdf",
+                        "target_path": "docs/references/datasheets/Reg.pdf",
+                        "url": "https://example.org/reg.pdf",
+                        "access": "registration",
+                        "expected_sha256": "b" * 64,
+                    },
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    def _fake_download(url: str, dest: Path, timeout_s: float = 30.0) -> None:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        if "good.pdf" in url:
+            dest.write_bytes(good_bytes)
+        else:
+            dest.write_bytes(b"%PDF-1.4\n%tampered\n" + b"t" * 1200)
+
+    monkeypatch.setattr(ir, "_download_url", _fake_download)
+
+    rc = ir.main(["--project-root", str(proj), "--upstream", str(upstream), "--fetch"])
+    captured = capsys.readouterr()
+    assert rc == 1  # bad_mat mismatched
+    assert (proj / "docs" / "references" / "datasheets" / "Good.pdf").is_file()
+    assert not (proj / "docs" / "references" / "datasheets" / "Bad.pdf").exists()
+    assert (proj / "docs" / "references" / "inbox" / "Bad.pdf").is_file()
+    assert "SHA-256 mismatch" in captured.err
+    assert "Skipped docs/references/datasheets/Reg.pdf" in captured.out
+
+    entries = {
+        e["path"]: e
+        for e in yaml.safe_load((proj / "docs" / "references" / "references_links.yaml").read_text(encoding="utf-8"))
+    }
+    good_entry = entries["docs/references/datasheets/Good.pdf"]
+    assert good_entry["online_matches_local"] is True
+    assert str(good_entry["url_checked_on"]) == dt.date.today().isoformat()
+    assert "docs/references/datasheets/Bad.pdf" not in entries
 

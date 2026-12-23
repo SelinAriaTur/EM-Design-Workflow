@@ -6,14 +6,9 @@
 
 ```text
 # Prompt 1.1: Antigravity - Mission & Boundary Discovery
-Act as a principal electric powertrain engineer supporting an experienced machine-design peer. We are initiating the specification of a radial-flux permanent magnet synchronous machine (PMSM). Skip textbook explanations and focus strictly on project-specific discovery for the mission below.
+Act as a principal electric powertrain engineer supporting an experienced machine-design peer. We are initiating the specification of a radial-flux permanent magnet synchronous machine (PMSM). Skip textbook explanations and focus strictly on project-specific discovery for the mission defined in docs/mission_brief.md.
 
-[MISSION CONTEXT — FILL BEFORE RUNNING]
-- Application & Duty Class: <e.g., EV axle traction, motorsport MGU, aerospace propulsor, industrial high-speed drive>
-- Power / Torque / Speed Class: <e.g., ___ kW cont / ___ kW peak, base ___ RPM, max ___ RPM, overspeed factor ___>
-- DC-Bus Voltage & Inverter Class: <e.g., ___ V nominal (___ V low-SOC sag .. ___ V max), SiC / IGBT, target f_sw ___ kHz>
-- Regulatory Body / Governing Sector: <e.g., UNECE/ISO/IEC traction, motorsport technical regs, DO-160/aerospace, industrial>
-- Known Packaging, Ambient & Cooling Constraints: <e.g., max OD ___ mm, max length ___ mm, mass cap ___ kg, t_ambient_min ___ degC, altitude ___ m, coolant ___>
+Read docs/mission_brief.md first. If docs/mission_brief.md is missing or still contains unfilled <...> / ___ placeholders, pause and ask the user to fill in those mission details before running web discovery.
 
 Use live web search to deliver three concise, actionable outputs:
 1. Primary Standards & Regulatory PDF Acquisition List (for Stage 1 Step 3 collection into docs/references/inbox/):
@@ -75,12 +70,11 @@ Do not extrapolate values. Ensure every quantitative constraint contains its exa
 
 ```text
 # Prompt 2.1: Antigravity - Gap-Filling Material & Datasheet Discovery
-Act as a senior materials and electric machine engineer. We already maintain a curated, digitized library of supplier PDFs and SI CSVs in EM-Design-Workflow (data/materials/catalog.yaml). Query ONLY for candidate materials, missing curve regimes, or ancillary components NOT yet covered by our curated library for this specific project.
+Act as a senior materials and electric machine engineer. We already maintain a curated, digitized library of supplier PDFs and SI CSVs cataloged in docs/workflow/catalog_summary.md (pinned from EM-Design-Workflow). Query ONLY for candidate materials, missing curve regimes, or ancillary components NOT yet covered by our curated library for this specific project.
 
-[STAGE 1 CONSTRAINTS & CATALOG-GAP INPUT — FILL BEFORE RUNNING]
-- Locked Stage 1 Constraints: <banned_materials, min_steel_lamination_thickness_m, t_ambient_min_c .. T_max, V_dc_max / PDIV, cooling restrictions, speed / tip-speed class>
-- Already Covered in EM-Design-Workflow/data/materials/catalog.yaml: run `python3 ../EM-Design-Workflow/scripts/init_project.py --list-catalog` and treat its output as the covered set
-- Specific Catalog Gaps to Fill: <e.g., >1 kHz Co-Fe core loss, higher-HcJ GBD NdFeB, BMI/epoxy laminate coupon knockdown & cure_temp_c, alternative coolant, specific SiC module R_th/SOA>
+Before searching, read these two local project files directly:
+- Locked Stage 1 Constraints: docs/Baseline_Requirements_Master.md (Sections 2–4 and Appendix A: banned materials, min lamination thickness, t_ambient_min_c..T_max, V_dc_max/PDIV, cooling restrictions, speed/tip-speed class)
+- Already Covered Material Set: docs/workflow/catalog_summary.md (treat every entry listed there as already covered; optionally check live upstream additions with `python3 scripts/lock_materials.py list`)
 
 Using live web search, provide gap-filling candidate options, missing technical parameters, and exact official PDF datasheet search queries across all 6 subsystem categories (omitting textbook comparisons of grades already listed as covered above):
 1. Stator & Rotor Electrical Steel: Missing high-frequency core-loss (>1 kHz), stacking factor (k_st), electrical resistivity, yield/modulus/CTE, or thin-gauge (<min_steel_lamination_thickness_m compliant) grades.

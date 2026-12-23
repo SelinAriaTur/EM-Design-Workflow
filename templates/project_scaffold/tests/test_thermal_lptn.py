@@ -493,7 +493,10 @@ def test_dowtherm_fluid_props_csv_cold_soak_and_htc() -> None:
     project_root = Path(__file__).resolve().parents[1]
     fluid_csv = resolve_material_csv(project_root, "dow_dowtherm_sr1_50pct_fluid_props.csv")
     if fluid_csv is None:
-        pytest.skip("dow_dowtherm_sr1_50pct_fluid_props.csv not present in project or upstream data/materials/")
+        pytest.skip(
+            "dow_dowtherm_sr1_50pct_fluid_props.csv not locked in project data/materials/ "
+            "(lock with python3 scripts/lock_materials.py add dow_dowtherm_sr1_50pct)"
+        )
     fp_cold = load_fluid_props_csv(fluid_csv, -20.0)
     fp_hot = load_fluid_props_csv(fluid_csv, 80.0)
     assert fp_cold.dynamic_viscosity_pa_s > 5.0 * fp_hot.dynamic_viscosity_pa_s

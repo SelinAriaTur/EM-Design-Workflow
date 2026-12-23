@@ -11,7 +11,7 @@
 #   issuer: <Issuing body or supplier name>   # `supplier` is also accepted
 #   url: https://<official-domain>/...        # or null if licensed / on request
 #   access: public_direct                     # public_direct | public_page | registration | on_request | licensed | proprietary | unknown
-#   retrieved_on: "YYYY-MM-DD"                # or null if not yet downloaded
+#   retrieved_on: "YYYY-MM-DD"                # file mtime date (or fetch date), or null if not yet downloaded
 #   revision: null                            # edition / revision / provenance note (or null)
 #   sha256: <64-char lowercase hex sha256>    # or null if not yet downloaded
 

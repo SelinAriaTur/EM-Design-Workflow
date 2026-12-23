@@ -23,6 +23,11 @@ Follow these rules strictly in every Antigravity session inside this project rep
 ## 4. Mandatory Physical Assertions & Verification
 - Every analytical, thermal, mechanical, and FEA module must have automated `pytest` tests asserting fundamental physical invariants (`0 < efficiency < 1.0`, positive differential permeability `dB/dH > 0`, positive cold/hot sleeve contact pressure `p_contact > 0`, energy balance).
 
-## 5. Scope & Company-Name Hygiene
+## 5. Local Workflow Execution & Status
+- Workflow playbook and individual prompts live locally in `docs/workflow/EM_Design_Workflow_Master.md` and `docs/workflow/prompts/` (indexed in `docs/workflow/prompts/README.md`). When the user says `"Run Prompt N.M"` (or invokes `/prompt-N-M`), read and execute the matching file under `docs/workflow/prompts/` directly — no upstream repo lookup is needed.
+- Run `python3 scripts/status.py` to check current stage, next prompt, gate readiness, and blockers.
+- Use `python3 scripts/lock_materials.py {list,add,remove,set}` to manage locked materials, `python3 scripts/validate_config.py` to inspect `config/design_requirements.json` by JSON path, and `python3 scripts/ingest_references.py` (`--fetch`, `--reject`) to manage PDFs.
+
+## 6. Scope & Company-Name Hygiene
 - Target strictly **radial-flux PM machines** (`radial_inner_rotor` or `radial_outer_rotor`).
 - Company names are restricted strictly to component/material suppliers and software tools. Never include employer, client, or competitor company names.

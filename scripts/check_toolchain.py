@@ -2,13 +2,21 @@
 
 from __future__ import annotations
 
+import sys
+
+if sys.version_info < (3, 11):
+    sys.stderr.write(
+        f"Error: Python 3.11+ is required (running {sys.version.split()[0]} via {sys.executable}).\n"
+        "Activate your virtual environment first (e.g. `source .venv/bin/activate`).\n"
+    )
+    raise SystemExit(1)
+
 import argparse
 import importlib
 import importlib.metadata
 import platform
 import shutil
 import subprocess
-import sys
 from dataclasses import dataclass
 
 CORE_PYTHON_PACKAGES = [
@@ -129,16 +137,24 @@ def main(argv: list[str] | None = None) -> int:
         print("  [INFO] reportlab      not installed (Markdown + JSON + CSV deliverables remain active)")
 
     if missing_core or (sys.version_info < (3, 11)):
-        print("\nToolchain check FAILED: core Python >=3.11 requirements missing.", file=sys.stderr)
-        return 1
-    if args.require_fea and missing_fea:
-        print(
-            f"\nToolchain check FAILED (--require-fea): missing {', '.join(missing_fea)}.",
-            file=sys.stderr,
-        )
+        print("\nReady for Stages 1–3: no / Stages 4–7 FEA: no")
+        print("Toolchain check FAILED: core Python >=3.11 requirements missing.", file=sys.stderr)
         return 1
 
-    print("\nToolchain check PASSED.")
+    if missing_fea:
+        fea_hint = "pip install -e '.[all]'"
+        if "getdp" in missing_fea:
+            fea_hint += " and install getdp"
+        print(f"\nReady for Stages 1–3: yes / Stages 4–7 FEA: no – run {fea_hint}")
+        if args.require_fea:
+            print(
+                f"Toolchain check FAILED (--require-fea): missing {', '.join(missing_fea)}.",
+                file=sys.stderr,
+            )
+            return 1
+        return 0
+
+    print("\nReady for Stages 1–3: yes / Stages 4–7 FEA: yes")
     return 0
 
 
