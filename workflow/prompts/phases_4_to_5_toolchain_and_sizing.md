@@ -74,7 +74,7 @@ D. Inverter Co-Design, Cold UCG & SiC SOA:
 E. Mission Ranking & Verification Deliverables:
 11. Evaluate weighted mission-profile losses across duty_cycle_and_objectives.operating_points and rank passing candidates by vehicle-level effective mass penalty:
     M_eff = M_active * (1 + housing_mass_overhead_ratio) + P_loss_weighted_kw * mass_equivalence_kg_per_kw_loss.
-    Export top 10 to docs/analytical_screening_results.md.
+    Export top 10 to docs/analytical_screening_results.md AND generate docs/torque_power_speed_analytical.png for the top-ranked candidate via dc_bus_voltage_sweep_from_config() + compute_analytical_torque_power_envelope() + plot_torque_power_speed_curves() in src/postproc/envelope_plots.py (showing signed motor and regen torque-speed and power-speed envelopes across V_dc_min..V_dc_max for peak and continuous ratings, with target power/torque specs and mission operating points overlaid) for human review and confirmation before advancing to Stage 6.
 12. Add unit tests in tests/test_sizing.py asserting physical invariants, 6-phase symmetry filtering, J_cu / PDIV / k_AC bounds, SVPWM headroom, and cold lift-off / hot stress rejection.
 ```
 
@@ -94,6 +94,7 @@ Act as an independent principal electric machine consultant in a FRESH audit con
 Read these local files directly:
 - config/design_requirements.json (topology, max_outer_diameter_m, stator_housing_radial_thickness_m, max_axial_length_m, max_active_mass_kg, base/max/overspeed RPM, t_ambient_min_c, t_magnet_max_c, V_dc_min/nom/max, i_phase_cont/max_arms, f_sw, m_i_max, ucg_safe_state, pdiv_min_v_pk, max_voltage_overshoot_factor, max_winding_hotspot_c, max_current_density_a_m2, max_peak_current_density_a_m2, in_slot_cooling_area_fraction, sleeve/bearing/adhesive limits)
 - docs/analytical_screening_results.md (top 2-3 candidate rows and Stage 5.2b LPTN thermal margin summary: steady-state, peak_pulse, locked_rotor_stall, heat_soak_back, duty_cycle, coolant delta-T & ONB/CHF margins)
+- docs/torque_power_speed_analytical.png (motor & regen torque-speed and power-speed envelopes across V_dc_min..V_dc_max for peak & continuous ratings with mission operating points)
 
 Audit against first-principles physics and the frozen limits above:
 1. Winding Current Density, Electric/Thermal Loading & LPTN Margin: Are J_cu_cont (<= max_current_density_a_m2), J_cu_peak (<= max_peak_current_density_a_m2), A_lin, A_lin * J_cu, adiabatic overload Delta T_cu, coolant convection assumptions, weighted mission efficiency, and predicted winding/magnet hotspots realistic?
