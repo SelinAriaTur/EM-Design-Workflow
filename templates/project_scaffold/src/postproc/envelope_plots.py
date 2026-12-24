@@ -65,8 +65,9 @@ def dc_bus_voltage_sweep_from_config(cfg: DesignRequirements) -> list[tuple[str,
         ("V_dc_min", float(el.v_dc_bus_min_v)),
         ("V_dc_nom", float(el.v_dc_bus_nominal_v)),
     ]
-    if el.v_dc_bus_regen_v is not None:
-        candidates.append(("V_dc_regen", float(el.v_dc_bus_regen_v)))
+    v_regen = getattr(el, "v_dc_bus_regen_v", None)
+    if v_regen is not None:
+        candidates.append(("V_dc_regen", float(v_regen)))
     candidates.append(("V_dc_max", float(el.v_dc_bus_max_v)))
     candidates.sort(key=lambda pair: pair[1])
 
