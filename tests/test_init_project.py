@@ -2681,14 +2681,34 @@ def test_absent_link_only_warning_points_to_inbox_ingest(tmp_path: Path, capsys)
 
 
 def test_decision_gates_all_tagged_auto_or_human() -> None:
-    """G2: Every top-level `- [ ]` criterion in DECISION_GATES.md is tagged [auto] or [human]."""
+    """Every top-level `- [ ]` criterion in DECISION_GATES.md uses [auto]/[agent]/[human], with 1-3 [human] items per gate."""
     import re
 
     gates_text = (REPO_ROOT / "workflow" / "checklists" / "DECISION_GATES.md").read_text(encoding="utf-8")
     top_items = [ln for ln in gates_text.splitlines() if ln.startswith("- [ ]")]
     assert top_items
-    untagged = [ln for ln in top_items if not re.match(r"^- \[ \] `\[(auto|human)\]` ", ln)]
+    untagged = [ln for ln in top_items if not re.match(r"^- \[ \] `\[(auto|agent|human)\]` ", ln)]
     assert untagged == [], f"Untagged DECISION_GATES.md items: {untagged}"
+
+    used_tags = {
+        re.match(r"^- \[ \] `\[(auto|agent|human)\]` ", ln).group(1)  # type: ignore[union-attr]
+        for ln in top_items
+    }
+    assert used_tags == {"auto", "agent", "human"}
+
+    for gate_num in range(1, 8):
+        sec = re.search(
+            rf"^##\s+Gate\s+{gate_num}\b.*?(?=^##\s+Gate\s+|\Z)",
+            gates_text,
+            re.MULTILINE | re.DOTALL,
+        )
+        assert sec is not None, f"Missing Gate {gate_num} section in DECISION_GATES.md"
+        human_items = [
+            ln for ln in sec.group(0).splitlines() if re.match(r"^- \[ \] `\[human\]` ", ln)
+        ]
+        assert 1 <= len(human_items) <= 3, (
+            f"Gate {gate_num} should have 1-3 [human] items, found {len(human_items)}: {human_items}"
+        )
 
 
 def test_create_venv_runs_post_rename_and_excluded_from_git(

@@ -34,6 +34,23 @@ class MaterialLawAudit:
 
 
 @dataclass(frozen=True)
+class MagneticSaturationAudit:
+    """Bulk iron magnetic saturation limit check against material knee and B-H table ceiling."""
+
+    b_tooth_t: float
+    b_yoke_t: float
+    b_rotor_yoke_t: float | None
+    b_saturation_knee_t: float
+    b_table_max_t: float | None
+    tooth_ratio_to_knee: float
+    yoke_ratio_to_knee: float
+    exceeds_knee: bool
+    exceeds_table_max: bool
+    requires_human_confirmation: bool
+    flags: tuple[str, ...]
+
+
+@dataclass(frozen=True)
 class IrreversibleRecoilAudit:
     """Element-level 2nd-quadrant irreversible demagnetization recoil flux-drop audit."""
 
@@ -623,6 +640,100 @@ def check_bh_material_law(
         p99_rel_err_pct=p99_err,
         passed=len(errors) == 0,
         errors=tuple(errors),
+    )
+
+
+def check_magnetic_saturation_limits(
+    b_tooth_t: float,
+    b_yoke_t: float,
+    b_saturation_knee_t: float,
+    *,
+    b_rotor_yoke_t: float | None = None,
+    b_table_max_t: float | None = None,
+    tooth_allowance_factor: float = 1.0,
+    yoke_allowance_factor: float = 1.0,
+) -> MagneticSaturationAudit:
+    """Flag bulk recovered lamination B_steel values exceeding material saturation limits.
+
+    Local corner elements can legitimately saturate higher under peak load, so this check
+    targets bulk tooth/yoke flux densities and sets ``requires_human_confirmation=True``
+    whenever any limit is exceeded so the engineer can confirm whether to proceed.
+    """
+    if b_tooth_t <= 0.0:
+        raise ValueError(f"b_tooth_t must be > 0, got {b_tooth_t}")
+    if b_yoke_t <= 0.0:
+        raise ValueError(f"b_yoke_t must be > 0, got {b_yoke_t}")
+    if b_saturation_knee_t <= 0.0:
+        raise ValueError(f"b_saturation_knee_t must be > 0, got {b_saturation_knee_t}")
+    if tooth_allowance_factor <= 0.0:
+        raise ValueError(f"tooth_allowance_factor must be > 0, got {tooth_allowance_factor}")
+    if yoke_allowance_factor <= 0.0:
+        raise ValueError(f"yoke_allowance_factor must be > 0, got {yoke_allowance_factor}")
+    if b_rotor_yoke_t is not None and b_rotor_yoke_t <= 0.0:
+        raise ValueError(f"b_rotor_yoke_t must be > 0 when provided, got {b_rotor_yoke_t}")
+    if b_table_max_t is not None and b_table_max_t <= 0.0:
+        raise ValueError(f"b_table_max_t must be > 0 when provided, got {b_table_max_t}")
+
+    tooth_limit = tooth_allowance_factor * b_saturation_knee_t
+    yoke_limit = yoke_allowance_factor * b_saturation_knee_t
+    tooth_ratio = b_tooth_t / b_saturation_knee_t
+    yoke_ratio = b_yoke_t / b_saturation_knee_t
+
+    flags: list[str] = []
+    exceeds_knee = False
+    exceeds_table_max = False
+
+    if b_tooth_t > tooth_limit:
+        exceeds_knee = True
+        flags.append(
+            f"Stator tooth B_steel={b_tooth_t:.3f} T exceeds material saturation limit "
+            f"{tooth_limit:.3f} T ({tooth_ratio:.3f}x knee {b_saturation_knee_t:.3f} T) — "
+            "confirm you are happy to proceed or widen teeth / change core alloy."
+        )
+    if b_yoke_t > yoke_limit:
+        exceeds_knee = True
+        flags.append(
+            f"Stator yoke B_steel={b_yoke_t:.3f} T exceeds material saturation limit "
+            f"{yoke_limit:.3f} T ({yoke_ratio:.3f}x knee {b_saturation_knee_t:.3f} T) — "
+            "confirm you are happy to proceed or deepen yoke / change core alloy."
+        )
+    if b_rotor_yoke_t is not None and b_rotor_yoke_t > yoke_limit:
+        exceeds_knee = True
+        r_ratio = b_rotor_yoke_t / b_saturation_knee_t
+        flags.append(
+            f"Rotor yoke B_steel={b_rotor_yoke_t:.3f} T exceeds material saturation limit "
+            f"{yoke_limit:.3f} T ({r_ratio:.3f}x knee {b_saturation_knee_t:.3f} T) — "
+            "confirm you are happy to proceed or increase rotor back-iron / change core alloy."
+        )
+
+    if b_table_max_t is not None:
+        checked_regions: list[tuple[str, float]] = [
+            ("Stator tooth", b_tooth_t),
+            ("Stator yoke", b_yoke_t),
+        ]
+        if b_rotor_yoke_t is not None:
+            checked_regions.append(("Rotor yoke", b_rotor_yoke_t))
+        for label, b_val in checked_regions:
+            if b_val > b_table_max_t:
+                exceeds_table_max = True
+                flags.append(
+                    f"{label} B_steel={b_val:.3f} T exceeds digitized B-H table ceiling "
+                    f"{b_table_max_t:.3f} T — verify >H_max extrapolation or extend B-H data "
+                    "and confirm you are happy to proceed."
+                )
+
+    return MagneticSaturationAudit(
+        b_tooth_t=float(b_tooth_t),
+        b_yoke_t=float(b_yoke_t),
+        b_rotor_yoke_t=float(b_rotor_yoke_t) if b_rotor_yoke_t is not None else None,
+        b_saturation_knee_t=float(b_saturation_knee_t),
+        b_table_max_t=float(b_table_max_t) if b_table_max_t is not None else None,
+        tooth_ratio_to_knee=float(tooth_ratio),
+        yoke_ratio_to_knee=float(yoke_ratio),
+        exceeds_knee=exceeds_knee,
+        exceeds_table_max=exceeds_table_max,
+        requires_human_confirmation=exceeds_knee or exceeds_table_max,
+        flags=tuple(flags),
     )
 
 

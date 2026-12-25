@@ -741,3 +741,63 @@ def test_maxwell_stress_eggshell_force_synthetic_ring() -> None:
         forces_x[dx] = fx
     assert forces_x[shift_m] > 0.0
     assert forces_x[-shift_m] == pytest.approx(-forces_x[shift_m], rel=1e-3)
+
+
+def test_check_magnetic_saturation_limits() -> None:
+    """Bulk tooth/yoke B_steel checks flag knee and table-ceiling exceedances for human confirmation."""
+    from src.fea.em_analysis import check_magnetic_saturation_limits
+
+    ok = check_magnetic_saturation_limits(
+        b_tooth_t=2.05,
+        b_yoke_t=1.75,
+        b_saturation_knee_t=2.15,
+        b_rotor_yoke_t=1.60,
+        b_table_max_t=2.35,
+    )
+    assert ok.exceeds_knee is False
+    assert ok.exceeds_table_max is False
+    assert ok.requires_human_confirmation is False
+    assert ok.flags == ()
+    assert ok.tooth_ratio_to_knee == pytest.approx(2.05 / 2.15)
+    assert ok.yoke_ratio_to_knee == pytest.approx(1.75 / 2.15)
+
+    tooth_over = check_magnetic_saturation_limits(
+        b_tooth_t=2.24,
+        b_yoke_t=1.80,
+        b_saturation_knee_t=2.15,
+    )
+    assert tooth_over.exceeds_knee is True
+    assert tooth_over.exceeds_table_max is False
+    assert tooth_over.requires_human_confirmation is True
+    assert any("Stator tooth" in f and "2.150 T" in f for f in tooth_over.flags)
+
+    yoke_over = check_magnetic_saturation_limits(
+        b_tooth_t=2.00,
+        b_yoke_t=2.20,
+        b_saturation_knee_t=2.15,
+    )
+    assert yoke_over.exceeds_knee is True
+    assert yoke_over.requires_human_confirmation is True
+    assert any("Stator yoke" in f for f in yoke_over.flags)
+
+    rotor_and_table_over = check_magnetic_saturation_limits(
+        b_tooth_t=2.40,
+        b_yoke_t=1.90,
+        b_rotor_yoke_t=2.22,
+        b_saturation_knee_t=2.15,
+        b_table_max_t=2.35,
+    )
+    assert rotor_and_table_over.exceeds_knee is True
+    assert rotor_and_table_over.exceeds_table_max is True
+    assert rotor_and_table_over.requires_human_confirmation is True
+    assert any("Rotor yoke" in f for f in rotor_and_table_over.flags)
+    assert any("table ceiling" in f for f in rotor_and_table_over.flags)
+
+    with pytest.raises(ValueError, match="b_tooth_t"):
+        check_magnetic_saturation_limits(0.0, 1.5, 2.15)
+    with pytest.raises(ValueError, match="b_saturation_knee_t"):
+        check_magnetic_saturation_limits(1.8, 1.5, -2.0)
+    with pytest.raises(ValueError, match="b_rotor_yoke_t"):
+        check_magnetic_saturation_limits(1.8, 1.5, 2.15, b_rotor_yoke_t=0.0)
+    with pytest.raises(ValueError, match="b_table_max_t"):
+        check_magnetic_saturation_limits(1.8, 1.5, 2.15, b_table_max_t=-1.0)

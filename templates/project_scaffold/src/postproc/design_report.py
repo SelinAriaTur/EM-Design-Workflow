@@ -15,7 +15,11 @@ from src.cad.dxf_exporter import verify_dxf_file
 from src.cad.geometry_model import RadialMotorCadGeometry, compute_geometry_volumes_m3
 from src.cad.step_exporter import CadExportManifest, export_step_package, verify_step_file
 from src.config_loader import DesignRequirements, RegulatoryEnvelope
-from src.fea.em_analysis import BERTOTTI_MAX_REL_ERR_THRESHOLD_PCT, BertottiFitQualityCheck
+from src.fea.em_analysis import (
+    BERTOTTI_MAX_REL_ERR_THRESHOLD_PCT,
+    BertottiFitQualityCheck,
+    check_magnetic_saturation_limits,
+)
 from src.materials.material_defaults import AssumedProperty
 from src.postproc.bom_and_mass import (
     BomAndMassRollup,
@@ -109,6 +113,7 @@ class ElectromagneticSummary(StrictReportModel):
     core_loss_fit_max_rel_err_pct: Optional[float] = Field(default=None, ge=0.0)
     core_loss_fit_status: Optional[Literal["PASS", "WARN", "FAIL", "INSUFFICIENT_DATA"]] = None
     core_loss_fit_range_note: Optional[str] = None
+    saturation_exceedance_confirmed: bool = False
     flux_map_lut_path: str = "docs/flux_map_lut.csv"
 
     @model_validator(mode="after")
@@ -432,6 +437,44 @@ def evaluate_gate_7_readiness(pkg: DesignDeliverablePackage) -> list[Gate7Signof
                 f"T={em.rated_torque_nm:.1f}/{em.peak_torque_nm:.1f} Nm, J={em.current_density_cont_a_mm2:.1f} A/mm2"
             ),
             status=em_status,
+        )
+    )
+
+    sat = check_magnetic_saturation_limits(
+        b_tooth_t=em.stator_tooth_flux_density_t,
+        b_yoke_t=em.stator_yoke_flux_density_t,
+        b_saturation_knee_t=req.stator_steel.b_saturation_knee_t,
+    )
+    if not sat.requires_human_confirmation:
+        sat_status: Literal["PASS", "FAIL", "PENDING"] = "PASS"
+        sat_measured = (
+            f"B_tooth={em.stator_tooth_flux_density_t:.3f} T ({sat.tooth_ratio_to_knee:.2f}x), "
+            f"B_yoke={em.stator_yoke_flux_density_t:.3f} T ({sat.yoke_ratio_to_knee:.2f}x) "
+            f"<= {req.stator_steel.b_saturation_knee_t:.2f} T"
+        )
+    elif em.saturation_exceedance_confirmed:
+        sat_status = "PASS"
+        sat_measured = (
+            f"B_tooth={em.stator_tooth_flux_density_t:.3f} T ({sat.tooth_ratio_to_knee:.2f}x), "
+            f"B_yoke={em.stator_yoke_flux_density_t:.3f} T ({sat.yoke_ratio_to_knee:.2f}x) "
+            f"> {req.stator_steel.b_saturation_knee_t:.2f} T (confirmed by user)"
+        )
+    else:
+        sat_status = "PENDING"
+        sat_measured = (
+            f"B_tooth={em.stator_tooth_flux_density_t:.3f} T ({sat.tooth_ratio_to_knee:.2f}x), "
+            f"B_yoke={em.stator_yoke_flux_density_t:.3f} T ({sat.yoke_ratio_to_knee:.2f}x) "
+            f"> {req.stator_steel.b_saturation_knee_t:.2f} T (confirm to proceed)"
+        )
+    items.append(
+        Gate7SignoffItem(
+            gate_item="Core Magnetic Saturation",
+            criterion=(
+                f"B_tooth & B_yoke <= B_sat_knee ({req.stator_steel.b_saturation_knee_t:.2f} T), "
+                "or explicitly confirmed by user"
+            ),
+            measured=sat_measured,
+            status=sat_status,
         )
     )
 
@@ -782,6 +825,9 @@ def _build_rec_context(pkg: DesignDeliverablePackage) -> RecommendationContext:
         active_mass_margin_worst_max_kg=ms.active_mass_margin_worst_max_kg if ms else 0.0,
         mass_declaration_band_pct=ms.mass_declaration_band_pct if ms else 0.0,
         overhead_estimate_fraction_of_dry=ms.overhead_estimate_fraction_of_dry if ms else 0.0,
+        stator_tooth_flux_density_t=pkg.em_summary.stator_tooth_flux_density_t,
+        stator_yoke_flux_density_t=pkg.em_summary.stator_yoke_flux_density_t,
+        stator_b_saturation_knee_t=pkg.requirements.stator_steel.b_saturation_knee_t,
     )
 
 

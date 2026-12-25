@@ -2,6 +2,7 @@
 
 from src.fea.em_analysis import (
     BertottiFitResult,
+    MagneticSaturationAudit,
     MaterialLawAudit,
     MultiTempLutPlan,
     SteppingPlan,
@@ -11,6 +12,7 @@ from src.fea.em_analysis import (
     check_bh_saturation_extrapolation,
     check_core_loss_freq_extrapolation,
     check_d_axis_alignment,
+    check_magnetic_saturation_limits,
     check_torque_consistency,
     classical_eddy_coeff_kc,
     compute_stepping_plan,
@@ -51,6 +53,7 @@ __all__ = [
     "BertottiFitResult",
     "FeaSmokeResult",
     "LineToLineScResult",
+    "MagneticSaturationAudit",
     "MaterialLawAudit",
     "MeshGeometryInputs",
     "MeshSizingTargets",
@@ -65,6 +68,7 @@ __all__ = [
     "check_bh_saturation_extrapolation",
     "check_core_loss_freq_extrapolation",
     "check_d_axis_alignment",
+    "check_magnetic_saturation_limits",
     "check_mesh_convergence",
     "check_torque_consistency",
     "classical_eddy_coeff_kc",

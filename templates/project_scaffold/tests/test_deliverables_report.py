@@ -993,3 +993,46 @@ def test_compliance_not_verified_status_and_gate7_counts(tmp_path: Path) -> None
         joined = b"\n".join(chunks)
         assert b"NOT_VERIFIED" in joined
         assert b"1 PASS, 0 FAIL, 0 WAIVER_REQ, 1 NOT_VERIFIED" in joined
+
+
+def test_core_magnetic_saturation_gate7_and_recommendation(tmp_path: Path) -> None:
+    """Saturation above stator_steel.b_saturation_knee_t holds Gate 7 PENDING until confirmed by user."""
+    base = _synthetic_package()
+    sat_ok = next(i for i in evaluate_gate_7_readiness(base) if i.gate_item == "Core Magnetic Saturation")
+    assert sat_ok.status == "PASS"
+    assert "2.120 T" in sat_ok.measured
+
+    em_over = base.em_summary.model_copy(
+        update={"stator_tooth_flux_density_t": 2.24, "saturation_exceedance_confirmed": False}
+    )
+    pkg_over = base.model_copy(update={"em_summary": em_over})
+    sat_pending = next(i for i in evaluate_gate_7_readiness(pkg_over) if i.gate_item == "Core Magnetic Saturation")
+    assert sat_pending.status == "PENDING"
+    assert "confirm to proceed" in sat_pending.measured
+
+    res_hold = export_design_deliverables_package(
+        pkg_over, tmp_path / "sat_hold", generate_cad=False, generate_pdf=False
+    )
+    assert res_hold.gate7_status == "HOLD_OPEN_ISSUES"
+    summary_data = json.loads(res_hold.summary_json_path.read_text(encoding="utf-8"))
+    assert any(
+        r["domain"] == "Electromagnetics / Magnetic Saturation"
+        for r in summary_data["recommendations"]
+    )
+
+    em_conf = base.em_summary.model_copy(
+        update={"stator_tooth_flux_density_t": 2.24, "saturation_exceedance_confirmed": True}
+    )
+    pkg_conf = base.model_copy(update={"em_summary": em_conf})
+    sat_conf = next(i for i in evaluate_gate_7_readiness(pkg_conf) if i.gate_item == "Core Magnetic Saturation")
+    assert sat_conf.status == "PASS"
+    assert "confirmed by user" in sat_conf.measured
+
+    res_conf = export_design_deliverables_package(
+        pkg_conf, tmp_path / "sat_conf", generate_cad=False, generate_pdf=False
+    )
+    summary_conf = json.loads(res_conf.summary_json_path.read_text(encoding="utf-8"))
+    assert any(
+        r["domain"] == "Electromagnetics / Magnetic Saturation"
+        for r in summary_conf["recommendations"]
+    )
