@@ -860,7 +860,11 @@ def maxwell_stress_ump_force_n(
     elem_bt_t: Sequence[float],
     elem_area_m2: Sequence[float],
 ) -> tuple[float, float, float]:
-    """Compute volume-averaged Maxwell Stress Tensor UMP (F_x, F_y, |F|) in N on full gap."""
+    """Compute volume-averaged Maxwell Stress Tensor UMP (F_x, F_y, |F|) in N.
+
+    Valid ONLY for a concentric, uniform-thickness air-gap ring (constant ``r_out - r_in``).
+    For a ring deformed by a rotor eccentricity shift, use ``maxwell_stress_eggshell_force_n()``.
+    """
     if stack_length_m <= 0.0 or r_out_m <= r_in_m:
         raise ValueError("stack_length_m > 0 and r_out_m > r_in_m required.")
     n = len(elem_theta_rad)
@@ -880,6 +884,103 @@ def maxwell_stress_ump_force_n(
     scale = stack_length_m / (r_out_m - r_in_m)
     fx = scale * fx_sum
     fy = scale * fy_sum
+    return fx, fy, math.hypot(fx, fy)
+
+
+def eggshell_nodal_weights_from_radius(
+    undeformed_r_m: Sequence[float] | Sequence[Sequence[float]] | np.ndarray,
+    r_rotor_side_m: float,
+    r_stator_side_m: float,
+    boundary_tol_m: float | None = None,
+) -> np.ndarray:
+    """Compute linear eggshell weights g in [0, 1] from undeformed air-ring node radii.
+
+    Assigns ``g = 1.0`` on the rotor-side boundary and ``g = 0.0`` on the stator-side
+    boundary for both inner-rotor (``r_rotor_side_m < r_stator_side_m``) and outer-rotor
+    (``r_rotor_side_m > r_stator_side_m``) air-gap rings.
+    """
+    if r_rotor_side_m <= 0.0 or r_stator_side_m <= 0.0:
+        raise ValueError("r_rotor_side_m and r_stator_side_m must be > 0.")
+    gap = r_stator_side_m - r_rotor_side_m
+    if abs(gap) <= 0.0:
+        raise ValueError("r_rotor_side_m and r_stator_side_m must differ.")
+    tol = (1e-4 * abs(gap)) if boundary_tol_m is None else float(boundary_tol_m)
+    if tol < 0.0:
+        raise ValueError("boundary_tol_m must be >= 0.")
+
+    r_arr = np.asarray(undeformed_r_m, dtype=float)
+    if r_arr.size == 0 or not np.all(np.isfinite(r_arr)):
+        raise ValueError("undeformed_r_m must be non-empty and finite.")
+
+    g = np.clip((r_stator_side_m - r_arr) / gap, 0.0, 1.0)
+    g = np.where(np.abs(r_arr - r_rotor_side_m) <= tol, 1.0, g)
+    g = np.where(np.abs(r_arr - r_stator_side_m) <= tol, 0.0, g)
+    return g
+
+
+def maxwell_stress_eggshell_force_n(
+    stack_length_m: float,
+    elem_vertices_xy_m: Sequence[Sequence[Sequence[float]]] | np.ndarray,
+    elem_vertex_weights: Sequence[Sequence[float]] | np.ndarray,
+    elem_bx_t: Sequence[float] | np.ndarray,
+    elem_by_t: Sequence[float] | np.ndarray,
+) -> tuple[float, float, float]:
+    """Compute nodal-weight (eggshell) Maxwell Stress force (F_x, F_y, |F|) in N on a 2D air ring.
+
+    Valid on both concentric and eccentricity-deformed triangular air-gap meshes:
+    ``elem_vertices_xy_m`` uses the DEFORMED triangle vertex coordinates ``(M, 3, 2)``,
+    ``elem_vertex_weights`` uses weights ``(M, 3)`` taken from the UNDEFORMED node radii
+    (``1`` on the rotor-side boundary, ``0`` on the stator-side boundary; see
+    ``eggshell_nodal_weights_from_radius()``), and ``elem_bx_t``, ``elem_by_t`` are the
+    global Cartesian flux density components ``(M,)`` per triangle.
+
+    Uses the standard eggshell identity:
+        Txx = (Bx^2 - By^2) / (2*mu0),  Tyy = -Txx,  Txy = Bx*By / mu0
+        Fx  = -L * sum(area * (Txx * dg/dx + Txy * dg/dy))
+        Fy  = -L * sum(area * (Txy * dg/dx + Tyy * dg/dy))
+    """
+    if stack_length_m <= 0.0 or not math.isfinite(stack_length_m):
+        raise ValueError("stack_length_m must be finite and > 0.")
+
+    verts = np.asarray(elem_vertices_xy_m, dtype=float)
+    weights = np.asarray(elem_vertex_weights, dtype=float)
+    bx = np.asarray(elem_bx_t, dtype=float)
+    by = np.asarray(elem_by_t, dtype=float)
+
+    if verts.ndim != 3 or verts.shape[1:] != (3, 2) or verts.shape[0] == 0:
+        raise ValueError(f"elem_vertices_xy_m must have shape (M, 3, 2) with M >= 1, got {verts.shape}.")
+    m = verts.shape[0]
+    if weights.shape != (m, 3):
+        raise ValueError(f"elem_vertex_weights must have shape ({m}, 3), got {weights.shape}.")
+    if bx.shape != (m,) or by.shape != (m,):
+        raise ValueError(f"elem_bx_t and elem_by_t must have shape ({m},).")
+    if not (
+        np.all(np.isfinite(verts))
+        and np.all(np.isfinite(weights))
+        and np.all(np.isfinite(bx))
+        and np.all(np.isfinite(by))
+    ):
+        raise ValueError("Eggshell inputs must be finite.")
+
+    x0, y0 = verts[:, 0, 0], verts[:, 0, 1]
+    x1, y1 = verts[:, 1, 0], verts[:, 1, 1]
+    x2, y2 = verts[:, 2, 0], verts[:, 2, 1]
+    g0, g1, g2 = weights[:, 0], weights[:, 1], weights[:, 2]
+
+    two_area_signed = (x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0)
+    if np.any(np.abs(two_area_signed) <= 0.0):
+        raise ValueError("Degenerate zero-area triangle encountered in eggshell air-gap mesh.")
+
+    area = 0.5 * np.abs(two_area_signed)
+    dg_dx = (g0 * (y1 - y2) + g1 * (y2 - y0) + g2 * (y0 - y1)) / two_area_signed
+    dg_dy = (g0 * (x2 - x1) + g1 * (x0 - x2) + g2 * (x1 - x0)) / two_area_signed
+
+    txx = (bx * bx - by * by) / (2.0 * MU_0)
+    tyy = -txx
+    txy = (bx * by) / MU_0
+
+    fx = float(-stack_length_m * np.sum(area * (txx * dg_dx + txy * dg_dy)))
+    fy = float(-stack_length_m * np.sum(area * (txy * dg_dx + tyy * dg_dy)))
     return fx, fy, math.hypot(fx, fy)
 
 
