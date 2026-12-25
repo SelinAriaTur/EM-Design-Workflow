@@ -22,6 +22,8 @@ Follow these rules strictly in every Antigravity session inside this project rep
 
 ## 4. Mandatory Physical Assertions & Verification
 - Every analytical, thermal, mechanical, and FEA module must have automated `pytest` tests asserting fundamental physical invariants (`0 < efficiency < 1.0`, positive differential permeability `dB/dH > 0`, positive cold/hot sleeve contact pressure `p_contact > 0`, energy balance).
+- **Fresh-Clone Test Hygiene:** Any test requiring gitignored solver scratch files (`*.msh`, `*.res`, `*.pre`, `*.pos`) MUST generate them in a `tmp_path` fixture or call `pytest.skip()` cleanly when absent so a fresh `git clone` passes `pytest`.
+- Keep `tests/test_repo_hygiene.py` passing (zero tracked PDFs, zero local absolute home paths, zero credentials). Use repo-relative paths in all committed docs and reports.
 
 ## 5. Local Workflow Execution & Status
 - Workflow playbook and individual prompts live locally in `docs/workflow/EM_Design_Workflow_Master.md` and `docs/workflow/prompts/` (indexed in `docs/workflow/prompts/README.md`). When the user says `"Run Prompt N.M"` (or invokes `/prompt-N-M`), read and execute the matching file under `docs/workflow/prompts/` directly — no upstream repo lookup is needed.

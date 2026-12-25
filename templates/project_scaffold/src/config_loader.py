@@ -278,7 +278,7 @@ class DesignRequirements(StrictBaseModel):
             raise ValueError("stator_steel.lamination_thickness_m violates min_steel_lamination_thickness_m floor.")
         if duty.continuous_active_power_w > elec.peak_active_power_w:
             raise ValueError("continuous_active_power_w cannot exceed peak_active_power_w.")
-        # Q4: Operating-point power bounds using eta_est and power_measurement_plane (Q3)
+        # Operating-point power bounds using eta_est and power_measurement_plane
         eta_em = duty.efficiency_est
         if duty.power_measurement_plane == "shaft":
             p_mech_pk_drive = elec.peak_active_power_w
@@ -404,10 +404,6 @@ class DesignRequirements(StrictBaseModel):
                         f"{fc.case_id}: fixed_vector current magnitude {i_mag:.1f} A_pk exceeds inverter ceiling {i_pk_lim:.1f} A_pk."
                     )
 
-        if wind.stator_bore_sleeve_thickness_m >= env.mechanical_airgap_min_m:
-            raise ValueError(
-                "stator_bore_sleeve_thickness_m must be strictly smaller than mechanical_airgap_min_m."
-            )
         if self.rotor_sleeve is not None and self.rotor_sleeve.max_operating_temp_c < mag.t_magnet_max_c:
             raise ValueError(
                 "rotor_sleeve.max_operating_temp_c cannot be lower than permanent_magnet.t_magnet_max_c."

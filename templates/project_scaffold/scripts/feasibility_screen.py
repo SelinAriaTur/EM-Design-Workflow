@@ -1,4 +1,4 @@
-"""Pre-topology (Gate 1/2) and Gate 3 feasibility screening CLI (Q5, Q6, Q7, Q8, Q9)."""
+"""Pre-topology (Gate 1/2) and Gate 3 feasibility screening CLI."""
 
 from __future__ import annotations
 
@@ -39,7 +39,7 @@ from src.sizing.feasibility import (  # noqa: E402
 def _format_mass_front_md(front: ReducedOrderMassFront) -> str:
     status = "INTERSECTS limits" if front.intersects_limits else "DOES NOT intersect limits"
     lines = [
-        f"## Reduced-Order Minimum M_active vs. J_cu,cont Front (Q8) — {status}",
+        f"## Reduced-Order Minimum M_active vs. J_cu,cont Front — {status}",
         f"- Limits: `max_active_mass_kg = {front.max_active_mass_kg:.1f} kg`, "
         f"`max_current_density_a_m2 = {front.max_j_cu_cont_a_mm2:.1f} A/mm^2`, `p_max_pwm = {front.p_max_pwm}`",
     ]
@@ -68,8 +68,13 @@ def _format_mass_front_md(front: ReducedOrderMassFront) -> str:
 
 def _format_pre_topology_md(mode: str, result: PreTopologyScreenResult) -> str:
     s = result.spec
+    feasible_count = sum(1 for r in result.rows if r.feasible)
+    overall_pass = (result.p_max_pwm >= 2) and (feasible_count > 0)
+    status_word = "PASS" if overall_pass else "FAIL"
     lines = [
-        f"# Pre-Topology Feasibility Screen — {mode.upper()}",
+        f"# Pre-Topology Feasibility Screen — {mode.upper()} — {status_word}",
+        "",
+        f"**Overall Status:** {status_word} ({feasible_count} / {len(result.rows)} feasible rows; `p_max = {result.p_max_pwm}`)",
         "",
         f"- Source: `{s.source_label}`",
         f"- Power plane: `{s.power_measurement_plane}` | `eta_est = {s.efficiency_est:.3f}`",
@@ -109,10 +114,16 @@ def _format_pre_topology_md(mode: str, result: PreTopologyScreenResult) -> str:
         f"min `I_ch,allow = {(f'{result.exact_spm_asc_6ph.i_ch_allow_min_arms:.1f} A_rms' if math.isfinite(result.exact_spm_asc_6ph.i_ch_allow_min_arms) else 'inf')}`, "
         f"min `V_dc = {result.exact_spm_asc_6ph.v_dc_min_required_v:.1f} V`",
         "",
-        "## Screening `[Engineering Assumption]` Thresholds (Q7)",
+        "## Screening `[Engineering Assumption]` Thresholds",
         format_assumptions_markdown_table(),
         "",
     ])
+    if s.defaults_used:
+        lines.extend([
+            "## Defaults Used During Parsing",
+            *[f"- `{d}`" for d in s.defaults_used],
+            "",
+        ])
     return "\n".join(lines)
 
 
@@ -139,7 +150,7 @@ def _format_gate3_md(audit: Gate3FeasibilityAudit, cfg_path: Path) -> str:
     if audit.relaxations:
         lines.extend([
             "",
-            "## Quantified Single-Parameter Relaxations (Q6)",
+            "## Quantified Single-Parameter Relaxations",
             "| Parameter | Current | Required | Delta | Provenance | Note |",
             "| :--- | :---: | :---: | :---: | :---: | :--- |",
         ])
@@ -151,7 +162,7 @@ def _format_gate3_md(audit: Gate3FeasibilityAudit, cfg_path: Path) -> str:
             )
     if audit.mass_jcu_front is not None:
         lines.extend(["", _format_mass_front_md(audit.mass_jcu_front)])
-    lines.extend(["", "## Screening `[Engineering Assumption]` Thresholds (Q7)", format_assumptions_markdown_table(), ""])
+    lines.extend(["", "## Screening `[Engineering Assumption]` Thresholds", format_assumptions_markdown_table(), ""])
     return "\n".join(lines)
 
 
@@ -181,6 +192,8 @@ def main(argv: list[str] | None = None) -> int:
             cfg_for_front = None
 
         result = run_pre_topology_screen(spec)
+        feasible_count = sum(1 for r in result.rows if r.feasible)
+        overall_pass = (result.p_max_pwm >= 2) and (feasible_count > 0)
         md = _format_pre_topology_md(args.mode, result)
         if cfg_for_front is not None:
             audit_tmp = check_gate3_spec_feasibility(cfg_for_front, catalog_path=args.catalog)
@@ -197,8 +210,11 @@ def main(argv: list[str] | None = None) -> int:
         if args.json:
             payload: dict[str, Any] = {
                 "mode": args.mode,
+                "passed": overall_pass,
+                "feasible_row_count": feasible_count,
                 "p_max_pwm": result.p_max_pwm,
                 "f_e_max_by_p": result.f_e_max_by_p,
+                "defaults_used": list(spec.defaults_used),
                 "rows": [
                     {
                         "num_phases": r.num_phases,
@@ -216,7 +232,7 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps(payload, indent=2))
         else:
             print(md)
-        return 0
+        return 0 if overall_pass else 1
 
     # Gate 3 mode
     cfg_path = args.config if args.config is not None else (PROJECT_ROOT / "config" / "design_requirements.json")

@@ -159,3 +159,14 @@ def test_validate_config_gate3_feasibility_errors_and_strict_warnings(
     err_out = capsys.readouterr().err
     assert rc_err == 1
     assert "feasibility.apparent_power:" in err_out
+
+
+def test_validate_config_uses_relative_display_paths(capsys: pytest.CaptureFixture[str]) -> None:
+    """Group D: validate_config CLI avoids leaking absolute local home directories."""
+    ex_cfg = SCAFFOLD_ROOT / "config" / "design_requirements.example.json"
+    rc = vc.main([str(ex_cfg), "--allow-draft", "--schema", str(SCHEMA_CFG)])
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert "config/design_requirements.example.json" in out
+    home_prefix = "/" + "Users/"
+    assert home_prefix not in out

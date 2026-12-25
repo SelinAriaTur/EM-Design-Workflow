@@ -790,3 +790,33 @@ def test_q1_q2_q7_electrical_helpers() -> None:
         t_j_max_c=150.0,
     )
     assert 0.0 < i_high_rth < i_low_rth
+
+
+def test_winding_loading_wedge_included_flag() -> None:
+    """Group B: wedge_included_in_gross_area=False avoids double-subtracting wedge area."""
+    common = dict(
+        i_line_cont_arms=200.0,
+        i_line_peak_arms=350.0,
+        winding_connection="star_isolated",
+        num_phases=3,
+        num_slots=36,
+        turns_per_coil=4,
+        coils_per_slot_layers=2,
+        parallel_paths=2,
+        slot_area_gross_m2=1.2e-4,
+        slot_perimeter_m=0.052,
+        slot_liner_thickness_m=0.00025,
+        phase_separator_thickness_m=0.00025,
+        wedge_height_m=0.0015,
+        slot_width_opening_m=0.0024,
+        slot_body_width_m=0.006,
+        in_slot_cooling_area_fraction=0.08,
+        insulation_fill_ratio=0.70,
+        airgap_diameter_m=0.120,
+        packing_efficiency_max=0.75,
+        max_cont_current_density_a_m2=30e6,
+    )
+    with_wedge = evaluate_winding_loading(**common, wedge_included_in_gross_area=True)
+    no_wedge = evaluate_winding_loading(**common, wedge_included_in_gross_area=False)
+    assert no_wedge.a_cu_slot_m2 > with_wedge.a_cu_slot_m2
+    assert no_wedge.j_cu_cont_a_m2 < with_wedge.j_cu_cont_a_m2

@@ -941,6 +941,52 @@ def _git_has_identity(cwd: Path) -> bool:
     return True
 
 
+_PERSONAL_EMAIL_MARKERS = ("@gmail.com", "@yahoo.", "@outlook.", "@hotmail.", "@icloud.com", "@proton.")
+
+
+def _warn_if_personal_git_email(cwd: Path) -> None:
+    res = subprocess.run(
+        ["git", "config", "--get", "user.email"],
+        cwd=cwd,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if res.returncode != 0:
+        return
+    email = res.stdout.strip().lower()
+    if any(marker in email for marker in _PERSONAL_EMAIL_MARKERS):
+        print(
+            f"WARNING: git user.email ({res.stdout.strip()}) appears to be a personal address. "
+            "Before publishing commits publicly, consider switching to a GitHub noreply email "
+            "(git config user.email '<id>+<user>@users.noreply.github.com').",
+            file=sys.stderr,
+        )
+
+
+def _render_mit_license(holder: str) -> str:
+    year = datetime.now(timezone.utc).year
+    return (
+        "MIT License\n\n"
+        f"Copyright (c) {year} {holder}\n\n"
+        'Permission is hereby granted, free of charge, to any person obtaining a copy\n'
+        'of this software and associated documentation files (the "Software"), to deal\n'
+        "in the Software without restriction, including without limitation the rights\n"
+        "to use, copy, modify, merge, publish, distribute, sublicense, and/or sell\n"
+        "copies of the Software, and to permit persons to whom the Software is\n"
+        "furnished to do so, subject to the following conditions:\n\n"
+        "The above copyright notice and this permission notice shall be included in all\n"
+        "copies or substantial portions of the Software.\n\n"
+        'THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR\n'
+        "IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,\n"
+        "FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE\n"
+        "AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER\n"
+        "LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,\n"
+        "OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE\n"
+        "SOFTWARE.\n"
+    )
+
+
 def _create_project_venv(target: Path) -> tuple[bool, str]:
     """Create `.venv` and editable-install project deps (prefers `uv`, falls back to `venv`)."""
     venv_dir = target / ".venv"
@@ -982,6 +1028,7 @@ def bootstrap_project(
     allow_dirty: bool = False,
     dry_run: bool = False,
     create_venv: bool = False,
+    license_type: str = "none",
 ) -> dict[str, Any]:
     """Create a downstream design project directory with pinned material snapshots."""
     _validate_target_path(target, force=force)
@@ -1053,6 +1100,18 @@ def bootstrap_project(
         )
         shutil.copy2(GATES_DOC, staging / "docs" / "DECISION_GATES.md")
 
+        # Render starter README.md and optional LICENSE
+        readme_path = staging / "README.md"
+        if readme_path.is_file():
+            readme_text = (
+                readme_path.read_text(encoding="utf-8")
+                .replace("<PROJECT_NAME>", project_name)
+                .replace("<UPSTREAM_SHA>", commit_sha)
+            )
+            readme_path.write_text(readme_text, encoding="utf-8")
+        if license_type == "MIT":
+            (staging / "LICENSE").write_text(_render_mit_license(project_name), encoding="utf-8")
+
         # Copy playbook, split prompts, catalog summary, and Antigravity workspace skills
         _write_project_workflow_bundle(staging, materials_by_id, standards_by_id, commit_sha)
 
@@ -1102,6 +1161,7 @@ def bootstrap_project(
             "schema_version": "1.1",
             "upstream_repo": "EM-Design-Workflow",
             "upstream_commit_sha": commit_sha,
+            "scaffold_commit_sha": commit_sha,
             "upstream_dirty": upstream_dirty,
             "upstream_dirty_paths": dirty_paths,
             "scaffold_copy_mode": scaffold_copy_mode,
@@ -1127,6 +1187,8 @@ def bootstrap_project(
                 commit_cmd.extend(
                     ["-c", "user.name=EM-Design-Workflow", "-c", "user.email=bootstrap@local"]
                 )
+            else:
+                _warn_if_personal_git_email(staging)
             commit_cmd.extend(["commit", "-q", "-m", commit_msg])
             subprocess.run(commit_cmd, cwd=staging, check=True)
 
@@ -1474,6 +1536,7 @@ def update_project_materials(
         "schema_version": old_lock.get("schema_version", "1.1"),
         "upstream_repo": old_lock.get("upstream_repo", "EM-Design-Workflow"),
         "upstream_commit_sha": commit_sha,
+        "scaffold_commit_sha": old_lock.get("scaffold_commit_sha") or old_lock.get("upstream_commit_sha"),
         "upstream_dirty": upstream_dirty,
         "upstream_dirty_paths": dirty_paths,
         "scaffold_copy_mode": old_lock.get("scaffold_copy_mode"),
@@ -1557,6 +1620,12 @@ def main(argv: list[str] | None = None) -> int:
         "--create-venv",
         action="store_true",
         help="At bootstrap, create a project-local .venv and install core dependencies (prefers uv).",
+    )
+    parser.add_argument(
+        "--license",
+        choices=("none", "MIT"),
+        default="none",
+        help="Optional starter LICENSE file to write at bootstrap (default: none).",
     )
     parser.add_argument("--init-git", action="store_true", help="Initialize a fresh Git repository with a Day-1 commit.")
     parser.add_argument(
@@ -1656,6 +1725,7 @@ def main(argv: list[str] | None = None) -> int:
             allow_dirty=args.allow_dirty,
             dry_run=args.dry_run,
             create_venv=args.create_venv,
+            license_type=args.license,
         )
     except Exception as exc:
         print(f"Error: {exc}", file=sys.stderr)

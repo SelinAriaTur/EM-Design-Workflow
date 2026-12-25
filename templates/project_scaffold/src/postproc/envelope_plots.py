@@ -357,9 +357,8 @@ def compute_lut_torque_power_envelope(
     return curves
 
 
-def plot_torque_power_speed_curves(
+def _build_torque_power_speed_figure(
     curves: Sequence[TorquePowerSpeedCurve],
-    output_path: Path,
     title: str = "Torque-Speed & Power-Speed Envelopes (Motor & Regen)",
     cfg: DesignRequirements | None = None,
     base_speed_rpm: float | None = None,
@@ -367,8 +366,8 @@ def plot_torque_power_speed_curves(
     comparison_curves: Sequence[TorquePowerSpeedCurve] | None = None,
     comparison_label: str = "Stage 5 Analytical",
     dpi: int = 160,
-) -> Path:
-    """Render stacked motor+regen Torque-Speed and Power-Speed PNG with target/mission overlays."""
+) -> tuple[Figure, Any, Any, Any]:
+    """Build Figure with external figure-level legend placed above the stacked subplots."""
     if not curves:
         raise ValueError("curves must be non-empty.")
 
@@ -378,7 +377,39 @@ def plot_torque_power_speed_curves(
     for c in curves:
         label_by_v.setdefault(c.v_dc_v, c.label)
 
-    fig = Figure(figsize=(10.5, 7.6), dpi=dpi)
+    legend_handles: list[Line2D] = [
+        Line2D([0], [0], color=color_by_v[v], lw=2.0, label=f"{label_by_v[v]} ({v:.0f} V)")
+        for v in unique_voltages
+    ]
+    legend_handles.append(Line2D([0], [0], color="#333333", lw=2.0, linestyle="-", label="Peak (I_max)"))
+    if any(c.rating == "continuous" for c in curves):
+        legend_handles.append(Line2D([0], [0], color="#333333", lw=1.5, linestyle="--", label="Continuous (I_cont)"))
+    if comparison_curves:
+        legend_handles.append(Line2D([0], [0], color="#7f8c8d", lw=1.2, linestyle=":", label=comparison_label))
+    if cfg is not None:
+        legend_handles.append(
+            Line2D([0], [0], color="#111111", marker="o", linestyle="None", markersize=5, label="Drive op. pts")
+        )
+        legend_handles.append(
+            Line2D(
+                [0],
+                [0],
+                color="#111111",
+                marker="s",
+                markerfacecolor="none",
+                linestyle="None",
+                markersize=5,
+                label="Regen op. pts",
+            )
+        )
+        legend_handles.append(
+            Line2D([0], [0], color="#1a1a1a", lw=0.9, linestyle="-.", label="Peak / Regen P target")
+        )
+
+    ncol = min(4, len(legend_handles))
+    n_rows = math.ceil(len(legend_handles) / ncol)
+    fig_height = 7.8 + 0.34 * n_rows
+    fig = Figure(figsize=(10.5, fig_height), dpi=dpi)
     FigureCanvasAgg(fig)
     ax_t, ax_p = fig.subplots(2, 1, sharex=True)
 
@@ -455,40 +486,44 @@ def plot_torque_power_speed_curves(
     ax_t.set_ylabel("Torque (N·m)")
     ax_p.set_ylabel("Shaft Power (kW)")
     ax_p.set_xlabel("Speed (RPM)")
-    ax_t.set_title(title)
 
-    legend_handles: list[Line2D] = [
-        Line2D([0], [0], color=color_by_v[v], lw=2.0, label=f"{label_by_v[v]} ({v:.0f} V)")
-        for v in unique_voltages
-    ]
-    legend_handles.append(Line2D([0], [0], color="#333333", lw=2.0, linestyle="-", label="Peak (I_max)"))
-    if any(c.rating == "continuous" for c in curves):
-        legend_handles.append(Line2D([0], [0], color="#333333", lw=1.5, linestyle="--", label="Continuous (I_cont)"))
-    if comparison_curves:
-        legend_handles.append(Line2D([0], [0], color="#7f8c8d", lw=1.2, linestyle=":", label=comparison_label))
-    if cfg is not None:
-        legend_handles.append(
-            Line2D([0], [0], color="#111111", marker="o", linestyle="None", markersize=5, label="Drive op. pts")
-        )
-        legend_handles.append(
-            Line2D(
-                [0],
-                [0],
-                color="#111111",
-                marker="s",
-                markerfacecolor="none",
-                linestyle="None",
-                markersize=5,
-                label="Regen op. pts",
-            )
-        )
-        legend_handles.append(
-            Line2D([0], [0], color="#1a1a1a", lw=0.9, linestyle="-.", label="Peak / Regen P target")
-        )
+    fig.suptitle(title, fontsize=12, fontweight="bold", y=0.985)
+    leg = fig.legend(
+        handles=legend_handles,
+        loc="upper center",
+        bbox_to_anchor=(0.5, 0.945),
+        ncol=ncol,
+        fontsize=8.2,
+        frameon=True,
+        framealpha=0.95,
+    )
+    top_margin = max(0.76, 0.93 - 0.036 * n_rows)
+    fig.tight_layout(rect=(0.0, 0.0, 1.0, top_margin))
+    return fig, ax_t, ax_p, leg
 
-    ax_t.legend(handles=legend_handles, loc="upper right", fontsize=8, framealpha=0.92, ncol=2)
-    fig.tight_layout()
 
+def plot_torque_power_speed_curves(
+    curves: Sequence[TorquePowerSpeedCurve],
+    output_path: Path,
+    title: str = "Torque-Speed & Power-Speed Envelopes (Motor & Regen)",
+    cfg: DesignRequirements | None = None,
+    base_speed_rpm: float | None = None,
+    max_operating_speed_rpm: float | None = None,
+    comparison_curves: Sequence[TorquePowerSpeedCurve] | None = None,
+    comparison_label: str = "Stage 5 Analytical",
+    dpi: int = 160,
+) -> Path:
+    """Render stacked motor+regen Torque-Speed and Power-Speed PNG with target/mission overlays."""
+    fig, _, _, _ = _build_torque_power_speed_figure(
+        curves=curves,
+        title=title,
+        cfg=cfg,
+        base_speed_rpm=base_speed_rpm,
+        max_operating_speed_rpm=max_operating_speed_rpm,
+        comparison_curves=comparison_curves,
+        comparison_label=comparison_label,
+        dpi=dpi,
+    )
     out = Path(output_path)
     out.parent.mkdir(parents=True, exist_ok=True)
     fig.savefig(out, format="png", dpi=dpi)

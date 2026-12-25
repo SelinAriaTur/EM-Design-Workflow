@@ -118,3 +118,50 @@ def test_bh_rising_saturation_slope_warning_on_source_artefacts() -> None:
         errs = validate_bh_csv(MATERIALS_DIR / fname, warnings_out=warns)
         assert errs == []
         assert any("rising saturation slope" in w for w in warns), f"Expected rising-slope warning for {fname}"
+
+
+def test_readme_catalog_counts_match_catalog_yaml() -> None:
+    """S8: Root README material library summary counts stay tied to catalog.yaml, links, and CSVs."""
+    import re
+    from pathlib import Path
+
+    import yaml
+
+    repo_root = Path(__file__).resolve().parent.parent
+    readme_text = (repo_root / "README.md").read_text(encoding="utf-8")
+    catalog = load_catalog()
+    mats = catalog.get("materials") or {}
+    subsystems = len(mats)
+    entries = [e for sub in mats.values() for e in (sub or [])]
+    csv_digitized = sum(1 for e in entries if e.get("status") == "csv_digitized")
+    pdf_ingested = sum(1 for e in entries if e.get("status") == "pdf_ingested")
+    wanted = sum(1 for e in entries if e.get("status") == "wanted")
+    acquired = csv_digitized + pdf_ingested
+    total = len(entries)
+
+    links = yaml.safe_load((repo_root / "datasheets" / "datasheet_links.yaml").read_text(encoding="utf-8"))
+    link_count = len(links) if isinstance(links, list) else len(links.get("datasheets") or [])
+    csv_count = len(list(MATERIALS_DIR.glob("*.csv")))
+
+    pattern = (
+        r"\*\*(\d+) acquired materials\*\* across (\d+) subsystems "
+        r"\(`(\d+)` `status: csv_digitized`, `(\d+)` `status: pdf_ingested`\), "
+        r"backed by \*\*(\d+) unique supplier PDFs\*\*.*?and \*\*(\d+) digitized SI CSVs\*\*.*?"
+        r"plus \*\*(\d+) `status: wanted` target materials\*\* \(`(\d+)` total entries"
+    )
+    m = re.search(pattern, readme_text, re.DOTALL)
+    assert m is not None, "Could not locate Curated Material Library count sentence in README.md"
+    counts = tuple(int(g) for g in m.groups())
+    assert counts == (
+        acquired,
+        subsystems,
+        csv_digitized,
+        pdf_ingested,
+        link_count,
+        csv_count,
+        wanted,
+        total,
+    ), (
+        f"README.md counts {counts} do not match live library counts "
+        f"{(acquired, subsystems, csv_digitized, pdf_ingested, link_count, csv_count, wanted, total)}"
+    )

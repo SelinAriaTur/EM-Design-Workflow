@@ -98,7 +98,6 @@ def test_outer_rotor_and_ipm_allow_null_sleeve() -> None:
         lambda d: d.update({"rotor_sleeve": None, "open_parameters_for_sweep": []}),
         lambda d: d["open_parameters_for_sweep"].append("stator_steel.grade_name"),
         lambda d: d["demagnetization_fault_cases"][0].update({"i_q_pk_a": 1200.0}),
-        lambda d: d["winding_and_cooling"].update({"stator_bore_sleeve_thickness_m": 0.0012}),
         lambda d: d["rotor_sleeve"].update({"max_operating_temp_c": 180.0}),
         lambda d: d["stator_steel"].update({"lamination_thickness_m": 0.00002}),
         lambda d: d["duty_cycle_and_objectives"].update({"continuous_active_power_w": 400000.0}),
@@ -198,7 +197,8 @@ def test_config_adapters_bridge_inner_and_outer_rotor() -> None:
     )
     assert mesh_in.sector_symmetry == 4
     targets = compute_mesh_sizing(mesh_in)
-    assert math.isclose(targets.effective_fluid_airgap_m, 0.0006, rel_tol=1e-9)
+    assert math.isclose(mesh_in.mechanical_airgap_m, 0.0014, rel_tol=1e-9)
+    assert math.isclose(targets.effective_fluid_airgap_m, 0.001, rel_tol=1e-9)
 
     lptn_in = build_lptn_parameters(
         cfg,
@@ -371,7 +371,7 @@ def test_unsized_configured_sleeve_raises_and_explicit_thickness_propagates() ->
             pole_pairs=3,
             num_slots=36,
             stator_outer_diameter_m=0.186,
-            stator_inner_diameter_m=0.108,
+            stator_inner_diameter_m=0.1088,
             rotor_outer_diameter_m=0.106,
             rotor_inner_diameter_m=0.048,
             active_stack_length_m=0.26,
@@ -401,7 +401,7 @@ def test_unsized_configured_sleeve_raises_and_explicit_thickness_propagates() ->
     assert math.isclose(lptn.rotor_sleeve_thickness_m, 0.004, rel_tol=1e-9)
     zero_sleeve_hub = (
         0.5 * 0.110
-        - cfg.regulatory_envelope.mechanical_airgap_min_m
+        - (cfg.regulatory_envelope.mechanical_airgap_min_m + cfg.winding_and_cooling.stator_bore_sleeve_thickness_m)
         - 0.006
         - 0.5 * cfg.rotor_core_and_shaft.shaft_outer_diameter_min_m
     )
@@ -415,7 +415,7 @@ def test_unsized_configured_sleeve_raises_and_explicit_thickness_propagates() ->
         pole_pairs=3,
         num_slots=36,
         stator_outer_diameter_m=0.186,
-        stator_inner_diameter_m=0.108,
+        stator_inner_diameter_m=0.1088,
         rotor_outer_diameter_m=0.106,
         rotor_inner_diameter_m=0.048,
         active_stack_length_m=0.26,
@@ -471,7 +471,7 @@ def test_unsized_configured_sleeve_raises_and_explicit_thickness_propagates() ->
         pole_pairs=3,
         num_slots=36,
         stator_outer_diameter_m=0.186,
-        stator_inner_diameter_m=0.108,
+        stator_inner_diameter_m=0.1088,
         rotor_outer_diameter_m=0.106,
         rotor_inner_diameter_m=0.048,
         active_stack_length_m=0.26,

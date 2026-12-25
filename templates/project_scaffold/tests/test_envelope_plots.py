@@ -167,3 +167,41 @@ def test_plot_torque_power_speed_curves_writes_valid_pngs(tmp_path: Path) -> Non
     raw_fea = p_fea.read_bytes()
     assert raw_fea[:8] == b"\x89PNG\r\n\x1a\n"
     assert len(raw_fea) > 5000
+
+
+def test_envelope_plot_legend_is_external_and_does_not_overlap_axes() -> None:
+    from src.postproc.envelope_plots import _build_torque_power_speed_figure
+
+    cfg = load_design_requirements(_EXAMPLE_CFG, warn_plausibility=False)
+    sweep = dc_bus_voltage_sweep_from_config(cfg)
+    ana = compute_analytical_torque_power_envelope(
+        psi_f_wb=0.075,
+        l_d_total_h=1.4e-4,
+        l_q_total_h=2.2e-4,
+        r_phase_ohm=0.02,
+        pole_pairs=4,
+        num_phases=cfg.electrical_operating_limits.num_phases,
+        v_dc_voltages_v=sweep,
+        inverter_modulation_index_max=cfg.electrical_operating_limits.inverter_modulation_index_max,
+        i_phase_max_arms=cfg.electrical_operating_limits.i_phase_max_arms,
+        i_phase_cont_arms=cfg.electrical_operating_limits.i_phase_cont_arms,
+        max_operating_speed_rpm=cfg.regulatory_envelope.max_operating_speed_rpm,
+        winding_connection=cfg.winding_and_cooling.winding_connection,
+        n_speeds=20,
+    )
+    fig, ax_t, ax_p, leg = _build_torque_power_speed_figure(
+        ana, title="External Legend Check", cfg=cfg, comparison_curves=ana
+    )
+    assert ax_t.get_legend() is None
+    assert ax_p.get_legend() is None
+    assert leg in fig.legends
+
+    fig.canvas.draw()
+    renderer = fig.canvas.get_renderer()
+    leg_bb = leg.get_window_extent(renderer=renderer)
+    ax_t_bb = ax_t.get_window_extent(renderer=renderer)
+    ax_p_bb = ax_p.get_window_extent(renderer=renderer)
+    assert leg_bb.y0 >= ax_t_bb.y1 - 1.0, (
+        f"Legend bottom {leg_bb.y0:.1f} overlaps top subplot top {ax_t_bb.y1:.1f}"
+    )
+    assert leg_bb.y0 >= ax_p_bb.y1 - 1.0

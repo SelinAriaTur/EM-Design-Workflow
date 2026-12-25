@@ -1,4 +1,4 @@
-"""Zero-geometry Gate 1/2/3 feasibility screening, exact ASC bounds, Q6 relaxations, and Q8 mass front.
+"""Zero-geometry Gate 1/2/3 feasibility screening, exact ASC bounds, single-parameter relaxations, and mass front.
 
 Core-only dependencies (stdlib, numpy, pyyaml, src.materials.*); never imports optional
 FEA/CAD/optimization packages (gmsh, meshio, pymoo, ezdxf, reportlab).
@@ -35,7 +35,7 @@ class ScreeningAssumption:
     source_note: str
 
 
-# Canonical Q7 [Engineering Assumption] table for Gate 1-3 feasibility screening.
+# Canonical [Engineering Assumption] table for Gate 1-3 feasibility screening.
 FEASIBILITY_SCREENING_ASSUMPTIONS: dict[str, ScreeningAssumption] = {
     "shear_stress_error_pa": ScreeningAssumption(
         key="shear_stress_error_pa",
@@ -168,21 +168,21 @@ FEASIBILITY_SCREENING_ASSUMPTIONS: dict[str, ScreeningAssumption] = {
         value=1.15,
         unit="dimensionless",
         tag="[Engineering Assumption]",
-        source_note="Multiplicative preload/thermal conservatism factor applied on top of thin-ring centrifugal sleeve thickness in Q8 pre-freeze map.",
+        source_note="Multiplicative preload/thermal conservatism factor applied on top of thin-ring centrifugal sleeve thickness in the pre-freeze mass map.",
     ),
     "winding_factor_distributed": ScreeningAssumption(
         key="winding_factor_distributed",
         value=0.93,
         unit="dimensionless",
         tag="[Engineering Assumption]",
-        source_note="Typical fundamental winding factor k_w1 for short-pitched distributed windings in Q8 reduced-order mass map.",
+        source_note="Typical fundamental winding factor k_w1 for short-pitched distributed windings in the reduced-order mass map.",
     ),
     "winding_factor_fscw": ScreeningAssumption(
         key="winding_factor_fscw",
         value=0.866,
         unit="dimensionless",
         tag="[Engineering Assumption]",
-        source_note="Typical fundamental winding factor k_w1 for fractional-slot concentrated windings in Q8 reduced-order mass map.",
+        source_note="Typical fundamental winding factor k_w1 for fractional-slot concentrated windings in the reduced-order mass map.",
     ),
 }
 
@@ -242,7 +242,7 @@ def lookup_titanium_density_kg_m3(catalog_path: Path | None = None) -> tuple[flo
 
 @dataclass(frozen=True)
 class ElectricalOperatingTargets:
-    """Q3 shared operating-target conversion used identically by Gate 3 and Stage 5.2."""
+    """Shared operating-target conversion used identically by Gate 3 and Stage 5.2."""
 
     power_measurement_plane: Literal["shaft", "dc_bus", "ress"]
     efficiency_est: float
@@ -391,7 +391,7 @@ def compute_electrical_operating_targets(
 
 @dataclass(frozen=True)
 class ExactSpmAscBound:
-    """Q2e exact SPM base-speed ASC feasibility bound (R = 0, cold flux scaled by k_cold)."""
+    """Exact SPM base-speed ASC feasibility bound (R = 0, cold flux scaled by k_cold)."""
 
     control_mode: Literal["mtpa", "early_fw_waiver"]
     k_cold_flux: float
@@ -1051,7 +1051,7 @@ def _scan_config_envelope(
 
 @dataclass(frozen=True)
 class RelaxationRecommendation:
-    """Q6 single-parameter bisected minimum relaxation needed for full feasibility."""
+    """Single-parameter bisected minimum relaxation needed for full feasibility."""
 
     parameter: str
     label: str
@@ -1100,7 +1100,7 @@ def compute_single_parameter_relaxations(
     *,
     hard_parameters: set[str] | None = None,
 ) -> tuple[RelaxationRecommendation, ...]:
-    """Q6: Bisect single-parameter minima/maxima restoring full Gate 3 d-q + ASC/AOC + OP feasibility."""
+    """Bisect single-parameter minima/maxima restoring full Gate 3 d-q + ASC/AOC + OP feasibility."""
     elec = cfg.electrical_operating_limits
     topo = cfg.machine_topology
     is_spm = topo.rotor_type.startswith("spm_")
@@ -1229,7 +1229,7 @@ class MassFrontPoint:
 
 @dataclass(frozen=True)
 class ReducedOrderMassFront:
-    """Q8 reduced-order minimum M_active vs J_cu,cont Pareto front."""
+    """Reduced-order minimum M_active vs J_cu,cont Pareto front."""
 
     points: tuple[MassFrontPoint, ...]
     max_active_mass_kg: float
@@ -1246,7 +1246,7 @@ def compute_min_active_mass_vs_jcu_front(
     targets: ElectricalOperatingTargets | None = None,
     j_grid_a_mm2: Sequence[float] = (10.0, 12.0, 15.0, 18.0, 20.0, 22.0, 25.0, 28.0, 32.0, 36.0),
 ) -> ReducedOrderMassFront:
-    """Q8: Reduced-order EM + winding-loading + thin-ring sleeve mass map (p <= p_max)."""
+    """Reduced-order EM + winding-loading + thin-ring sleeve mass map (p <= p_max)."""
     env = cfg.regulatory_envelope
     elec = cfg.electrical_operating_limits
     stator = cfg.stator_steel
@@ -1361,11 +1361,12 @@ def compute_min_active_mass_vs_jcu_front(
                             continue
 
                         # Coupled 1D magnetic-circuit magnet thickness & thin-ring sleeve thickness at overspeed
-                        r_mag_out = max(0.005, r_g - env.mechanical_airgap_min_m)
+                        g_iron_min = env.mechanical_airgap_min_m + wind.stator_bore_sleeve_thickness_m
+                        r_mag_out = max(0.005, r_g - g_iron_min)
                         t_sleeve = 0.0
                         h_mag = 0.005
                         for _ in range(3):
-                            g_eff = env.mechanical_airgap_min_m + t_sleeve
+                            g_eff = g_iron_min + t_sleeve
                             h_mag = max(
                                 0.003,
                                 min(0.020, mag.recoil_permeability_mu_r * g_eff * b_g / max(mag.remanence_br_tmax_t - b_g, 0.05)),
@@ -1391,7 +1392,7 @@ def compute_min_active_mass_vs_jcu_front(
                             a_slv = math.pi * (r_mag_out * r_mag_out - (r_mag_out - t_sleeve) ** 2)
                             a_hub = math.pi * (r_mag_in * r_mag_in - r_shaft * r_shaft)
                         else:
-                            r_mag_in_out = r_g + env.mechanical_airgap_min_m
+                            r_mag_in_out = r_g + g_iron_min
                             r_mag_out_out = r_mag_in_out + h_mag
                             r_hub_out = r_mag_out_out + max(0.004, h_yoke)
                             if r_hub_out > 0.5 * od_active_max:
@@ -1496,7 +1497,7 @@ def check_gate3_spec_feasibility(
     catalog_path: Path | None = None,
     hard_parameters: set[str] | None = None,
 ) -> Gate3FeasibilityAudit:
-    """Run unified Gate 3 physics feasibility checks (Q1-Q8) on DesignRequirements."""
+    """Run unified Gate 3 physics feasibility checks on DesignRequirements."""
     env = cfg.regulatory_envelope
     duty = cfg.duty_cycle_and_objectives
     elec = cfg.electrical_operating_limits
@@ -1518,7 +1519,7 @@ def check_gate3_spec_feasibility(
     xi_values: tuple[float, ...] = (1.0,) if is_spm else (1.3, 1.8, 2.5)
     has_waiver = targets.base_speed_control_mode == "early_fw_waiver"
 
-    # 1. Apparent-power ceilings (shared Q3 targets: motoring at V_dc_min, regen at V_dc_regen)
+    # 1. Apparent-power ceilings (shared operating targets: motoring at V_dc_min, regen at V_dc_regen)
     apparent_power_error = False
     ap_warn = A["apparent_power_headroom_warn"].value
     if targets.p_ac_peak_drive_w > targets.s_max_drive_va:
@@ -1612,7 +1613,7 @@ def check_gate3_spec_feasibility(
     )
     relax_str = _format_relaxation_summary(relaxations) if relaxations else ""
 
-    # Q1: 0 MTPA-feasible pairs is a HARD ERROR unless early_fw_waiver is active AND feasible
+    # 0 MTPA-feasible pairs is a HARD ERROR unless early_fw_waiver is active AND feasible
     if not dq_mtpa_feasible and not dq_fw_base_feasible and not apparent_power_error:
         errors.append(
             f"feasibility.dq_envelope: 0 feasible (psi_f, L_d) pairs exist for {topo.rotor_type} at "
@@ -1649,7 +1650,7 @@ def check_gate3_spec_feasibility(
             f"x_d >= {min_xd_pu_mtpa:.2f} pu (> {A['spm_xd_pu_warn'].value:.2f} pu [Engineering Assumption])."
         )
 
-    # Q2b/c/e: Unified ASC safe-state rule — HARD ERROR in Gate 3 against locked policy & coldest flux
+    # Unified ASC safe-state rule — HARD ERROR in Gate 3 against locked policy & coldest flux
     if elec.ucg_safe_state == "active_short_circuit" and active_scan.feasible_any and not active_scan.asc_compatible:
         bound_msg = ""
         if exact_asc_bound is not None:
@@ -1690,7 +1691,7 @@ def check_gate3_spec_feasibility(
             f"Quantified single-parameter relaxations: {relax_str}."
         )
 
-    # Q4: Operating-point simultaneous reachability on same (e0, xd, xi)
+    # Operating-point simultaneous reachability on same (e0, xd, xi)
     failing_ops: tuple[str, ...] = ()
     if active_scan.feasible_with_policy and not active_scan.feasible_with_ops_and_policy:
         failing_ops = active_scan.failing_op_ids
@@ -1701,7 +1702,7 @@ def check_gate3_spec_feasibility(
             f"(psi_f, L_d, xi) pair as the corners. Quantified single-parameter relaxations: {relax_str}."
         )
 
-    # Q7 bullet 3: Inverter continuous current capability derived from evaluate_inverter_loss_and_soa()
+    # Inverter continuous current capability derived from evaluate_inverter_loss_and_soa()
     i_module_cont_arms: Optional[float] = None
     if elec.inverter_loss_model is not None:
         ilm = elec.inverter_loss_model
@@ -1747,7 +1748,7 @@ def check_gate3_spec_feasibility(
             f"for min_pwm_to_fund_ratio={elec.min_pwm_to_fund_ratio:.1f}, driving thick stator yoke and active mass."
         )
 
-    # 4. Active mass, packaging (D^2*L), hub density (Q7 catalog lookup), & cooling-vs-J_cu (Q7 neutral wording)
+    # 4. Active mass, packaging (D^2*L), hub density (catalog lookup), & cooling-vs-J_cu
     t_pk_base_nm = targets.t_mech_peak_drive_nm
     specific_torque_nm_per_kg = t_pk_base_nm / env.max_active_mass_kg
     specific_power_kw_per_kg = (targets.p_mech_peak_drive_w / 1000.0) / env.max_active_mass_kg
@@ -1841,7 +1842,7 @@ def check_gate3_spec_feasibility(
                 f"{A['j_cu_forced_air_upper_a_mm2'].value:.0f} A/mm^2 [Engineering Assumption] for air cooling ({wind.cooling_method!r})."
             )
 
-    # 5. Q8 reduced-order M_active vs J_cu,cont front
+    # 5. Reduced-order M_active vs J_cu,cont front
     mass_front = compute_min_active_mass_vs_jcu_front(cfg, targets=targets)
     if not mass_front.intersects_limits:
         m_str = f"{mass_front.min_m_active_at_j_limit_kg:.1f} kg" if mass_front.min_m_active_at_j_limit_kg is not None else "infeasible"
@@ -1886,7 +1887,7 @@ def check_gate3_spec_feasibility(
 
 
 # ---------------------------------------------------------------------------
-# Q5: Pre-topology Gate 1 / Gate 2 feasibility screen
+# Pre-topology Gate 1 / Gate 2 feasibility screen
 # ---------------------------------------------------------------------------
 
 @dataclass(frozen=True)
@@ -1916,6 +1917,7 @@ class PartialScreenSpec:
     asc_current_limit_arms: Optional[float] = None
     k_cold_flux: float = 1.0
     allow_early_fw_at_base_speed: bool = False
+    defaults_used: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -1977,30 +1979,55 @@ def load_partial_screen_json(path: Path) -> PartialScreenSpec:
     raw = json_loads(path.read_text(encoding="utf-8"))
     if not isinstance(raw, dict):
         raise ValueError(f"Expected JSON object in {path}.")
+    defaults: list[str] = []
+
+    def _opt_float(key: str, default_val: float, note: str) -> float:
+        if raw.get(key) is None:
+            defaults.append(f"{key}={default_val:g} ({note})")
+            return default_val
+        return float(raw[key])
+
+    v_min = float(raw["v_dc_bus_min_v"])
+    v_nom = _opt_float("v_dc_bus_nominal_v", v_min, "defaulted to v_dc_bus_min_v")
+    v_max = _opt_float("v_dc_bus_max_v", v_nom, "defaulted to v_dc_bus_nominal_v")
+    p_pk = float(raw["peak_active_power_w"])
+    p_regen = _opt_float("peak_regen_power_w", p_pk, "defaulted to peak_active_power_w")
+    os_fac = _opt_float("overspeed_factor", 1.2, "defaulted")
+    f_sw = _opt_float("f_switching_pwm_hz", 20000.0, "defaulted")
+    m_i = _opt_float("inverter_modulation_index_max", 0.95, "defaulted")
+    min_ratio = _opt_float("min_pwm_to_fund_ratio", 12.0, "defaulted")
+    eta_est = _opt_float("efficiency_est", 0.96, "defaulted")
+    if raw.get("power_measurement_plane") is None:
+        plane: Literal["shaft", "dc_bus", "ress"] = "shaft"
+        defaults.append("power_measurement_plane='shaft' (defaulted)")
+    else:
+        plane = raw["power_measurement_plane"]
+
     return PartialScreenSpec(
         source_label=str(path),
-        peak_active_power_w=float(raw["peak_active_power_w"]),
+        peak_active_power_w=p_pk,
         continuous_active_power_w=float(raw["continuous_active_power_w"]),
-        peak_regen_power_w=float(raw.get("peak_regen_power_w", raw["peak_active_power_w"])),
+        peak_regen_power_w=p_regen,
         base_speed_rpm=float(raw["base_speed_rpm"]),
         max_operating_speed_rpm=float(raw["max_operating_speed_rpm"]),
-        overspeed_factor=float(raw.get("overspeed_factor", 1.2)),
-        v_dc_bus_min_v=float(raw["v_dc_bus_min_v"]),
-        v_dc_bus_nominal_v=float(raw.get("v_dc_bus_nominal_v", raw["v_dc_bus_min_v"])),
-        v_dc_bus_max_v=float(raw.get("v_dc_bus_max_v", raw.get("v_dc_bus_nominal_v", raw["v_dc_bus_min_v"]))),
+        overspeed_factor=os_fac,
+        v_dc_bus_min_v=v_min,
+        v_dc_bus_nominal_v=v_nom,
+        v_dc_bus_max_v=v_max,
         i_phase_max_arms=float(raw["i_phase_max_arms"]),
         i_phase_cont_arms=float(raw["i_phase_cont_arms"]),
-        f_switching_pwm_hz=float(raw.get("f_switching_pwm_hz", 20000.0)),
-        inverter_modulation_index_max=float(raw.get("inverter_modulation_index_max", 0.95)),
-        min_pwm_to_fund_ratio=float(raw.get("min_pwm_to_fund_ratio", 12.0)),
-        power_measurement_plane=raw.get("power_measurement_plane", "shaft"),
-        efficiency_est=float(raw.get("efficiency_est", 0.96)),
+        f_switching_pwm_hz=f_sw,
+        inverter_modulation_index_max=m_i,
+        min_pwm_to_fund_ratio=min_ratio,
+        power_measurement_plane=plane,
+        efficiency_est=eta_est,
         inverter_efficiency_est=float(raw["inverter_efficiency_est"]) if raw.get("inverter_efficiency_est") is not None else None,
         v_dc_bus_regen_v=float(raw["v_dc_bus_regen_v"]) if raw.get("v_dc_bus_regen_v") is not None else None,
         winding_connection=raw.get("winding_connection", "star_isolated"),
         asc_current_limit_arms=float(raw["asc_current_limit_arms"]) if raw.get("asc_current_limit_arms") is not None else None,
         k_cold_flux=float(raw.get("k_cold_flux", 1.0)),
         allow_early_fw_at_base_speed=bool(raw.get("allow_early_fw_at_base_speed", False)),
+        defaults_used=tuple(defaults),
     )
 
 
@@ -2010,46 +2037,274 @@ def json_loads(text: str) -> Any:
     return json.loads(text)
 
 
-def _extract_number(text: str, patterns: Sequence[str], *, default: float | None = None) -> float:
+_FEASIBILITY_FENCE_RE = re.compile(
+    r"^[ \t]*(`{3,})(?:yaml|yml|json)[ \t]+feasibility-screen[ \t]*\r?\n(.*?)^[ \t]*\1[ \t]*$",
+    re.DOTALL | re.MULTILINE | re.IGNORECASE,
+)
+
+
+def _extract_value_with_unit(
+    text: str,
+    patterns: Sequence[str],
+    unit_scale: dict[str, float],
+) -> Optional[float]:
+    for pat in patterns:
+        m = re.search(pat, text, re.IGNORECASE)
+        if m:
+            raw_num = float(m.group(1).replace(",", ""))
+            raw_unit = m.group(2).strip().lower() if m.lastindex and m.lastindex >= 2 and m.group(2) else ""
+            scale = unit_scale.get(raw_unit, 1.0)
+            return raw_num * scale
+    return None
+
+
+def _extract_optional_scalar(text: str, patterns: Sequence[str]) -> Optional[float]:
     for pat in patterns:
         m = re.search(pat, text, re.IGNORECASE)
         if m:
             return float(m.group(1).replace(",", ""))
-    if default is not None:
-        return default
-    raise ValueError(f"Could not parse required numeric value matching any of: {patterns}")
+    return None
+
+
+def _extract_fenced_screen_data(text: str) -> dict[str, Any]:
+    """Extract key/value mapping from an optional ```yaml feasibility-screen fenced block."""
+    m = _FEASIBILITY_FENCE_RE.search(text)
+    if not m:
+        return {}
+    loaded = yaml.safe_load(m.group(2))
+    if not isinstance(loaded, dict):
+        return {}
+    return {str(k): v for k, v in loaded.items() if v is not None}
 
 
 def parse_baseline_for_screen(baseline_path: Path) -> PartialScreenSpec:
-    """Best-effort parser extracting Gate 1/2 screen numbers from Baseline_Requirements_Master.md."""
-    text = baseline_path.read_text(encoding="utf-8")
-    p_cont_kw = _extract_number(text, [r"Continuous\s+`?([0-9.,]+)`?\s*kW"])
-    p_pk_kw = _extract_number(text, [r"Peak\s+drive\s+`?([0-9.,]+)`?\s*kW"])
-    p_reg_kw = _extract_number(text, [r"Peak\s+regen\s+`?([0-9.,]+)`?\s*kW"], default=p_pk_kw)
-    n_base = _extract_number(text, [r"Base\s+speed\s+`?([0-9.,]+)`?\s*RPM"])
-    n_max = _extract_number(text, [r"Max\s+operating\s+speed\s+`?([0-9.,]+)`?\s*RPM"])
-    os_fac = _extract_number(text, [r"Overspeed\s+factor\s+`?([0-9.,]+)`?"], default=1.2)
-    v_min = _extract_number(text, [r"V_dc_min[^0-9]*([0-9.,]+)`?\s*V"])
-    v_nom = _extract_number(text, [r"V_dc_nom[^0-9]*([0-9.,]+)`?\s*V"], default=v_min)
-    v_max = _extract_number(text, [r"V_dc_max[^0-9]*([0-9.,]+)`?\s*V"], default=v_nom)
-    v_reg = _extract_number(text, [r"V_dc_regen[^0-9]*([0-9.,]+)`?\s*V"], default=v_nom)
-    i_max = _extract_number(text, [r"I_max[^0-9]*([0-9.,]+)`?\s*A(?:rms|_rms)?"])
-    i_cont = _extract_number(text, [r"I_cont[^0-9]*([0-9.,]+)`?\s*A(?:rms|_rms)?"])
-    f_sw = _extract_number(text, [r"f_sw[^0-9]*([0-9.,]+)`?\s*Hz"], default=20000.0)
-    m_i = _extract_number(text, [r"m_i_max[^0-9]*([0-9.,]+)`?"], default=0.95)
-    min_ratio = _extract_number(text, [r"min_pwm_to_fund_ratio[^0-9]*([0-9.,]+)`?"], default=12.0)
+    """Parse Gate 1/2 screen parameters from Baseline_Requirements_Master.md.
 
-    plane: Literal["shaft", "dc_bus", "ress"] = "shaft"
-    m_plane = re.search(r"power_measurement_plane[^a-z]*(shaft|dc_bus|ress)", text, re.IGNORECASE)
-    if m_plane:
-        plane = m_plane.group(1).lower()  # type: ignore[assignment]
-    eta_est = _extract_number(text, [r"efficiency_est[^0-9]*([0-9.]+)"], default=0.96)
+    Prefers a fenced ```` ```yaml feasibility-screen ```` block when present and falls back
+    to flexible prose parsing (accepting W/kW/MW, Hz/kHz, RPM/krpm, and wording variants).
+    Reports every missing required field in plain language and lists every default used.
+    """
+    text = baseline_path.read_text(encoding="utf-8")
+    fenced = _extract_fenced_screen_data(text)
+    defaults_used: list[str] = []
+
+    def _fenced_float(key: str) -> Optional[float]:
+        val = fenced.get(key)
+        if val is None or isinstance(val, bool):
+            return None
+        try:
+            return float(str(val).replace(",", ""))
+        except ValueError as exc:
+            raise ValueError(f"Invalid numeric value for '{key}' in feasibility-screen block: {val!r}") from exc
+
+    power_units = {"w": 1.0, "kw": 1e3, "mw": 1e6}
+    speed_units = {"rpm": 1.0, "krpm": 1e3}
+    freq_units = {"hz": 1.0, "khz": 1e3}
+
+    p_cont_w = _fenced_float("continuous_active_power_w")
+    if p_cont_w is None:
+        p_cont_w = _extract_value_with_unit(
+            text,
+            [
+                r"Continuous(?:\s+(?:active|shaft|rated|drive))?(?:\s+power)?[:\s`*~]+([0-9.,]+)`?\s*(MW|kW|W)\b",
+                r"continuous_active_power_w[^0-9]*([0-9.,]+)`?\s*(MW|kW|W)?\b",
+            ],
+            power_units,
+        )
+
+    p_pk_w = _fenced_float("peak_active_power_w")
+    if p_pk_w is None:
+        p_pk_w = _extract_value_with_unit(
+            text,
+            [
+                r"Peak\s+(?:drive|active|motoring|shaft)(?:\s+power)?[:\s`*~]+([0-9.,]+)`?\s*(MW|kW|W)\b",
+                r"peak_active_power_w[^0-9]*([0-9.,]+)`?\s*(MW|kW|W)?\b",
+            ],
+            power_units,
+        )
+
+    p_reg_w = _fenced_float("peak_regen_power_w")
+    if p_reg_w is None:
+        p_reg_w = _extract_value_with_unit(
+            text,
+            [
+                r"Peak\s+regen(?:eration|erative)?(?:\s+(?:active|shaft|braking|power))*[:\s`*~]+([0-9.,]+)`?\s*(MW|kW|W)\b",
+                r"peak_regen_power_w[^0-9]*([0-9.,]+)`?\s*(MW|kW|W)?\b",
+            ],
+            power_units,
+        )
+
+    n_base = _fenced_float("base_speed_rpm")
+    if n_base is None:
+        n_base = _extract_value_with_unit(
+            text,
+            [
+                r"Base(?:\s+(?:rotational|operating|corner))?\s+speed[:\s`*~]+([0-9.,]+)`?\s*(krpm|RPM)\b",
+                r"base_speed_rpm[^0-9]*([0-9.,]+)`?\s*(krpm|RPM)?\b",
+            ],
+            speed_units,
+        )
+
+    n_max = _fenced_float("max_operating_speed_rpm")
+    if n_max is None:
+        n_max = _extract_value_with_unit(
+            text,
+            [
+                r"Max(?:imum)?(?:\s+(?:operating|rotational|motor))?\s+speed[:\s`*~]+([0-9.,]+)`?\s*(krpm|RPM)\b",
+                r"max_operating_speed_rpm[^0-9]*([0-9.,]+)`?\s*(krpm|RPM)?\b",
+            ],
+            speed_units,
+        )
+
+    v_min = _fenced_float("v_dc_bus_min_v")
+    if v_min is None:
+        v_min = _extract_optional_scalar(
+            text,
+            [
+                r"V_dc(?:_bus)?_min\b[^0-9]*([0-9.,]+)`?\s*V\b",
+                r"v_dc_bus_min_v\b[^0-9]*([0-9.,]+)`?\s*V?\b",
+            ],
+        )
+
+    i_max = _fenced_float("i_phase_max_arms")
+    if i_max is None:
+        i_max = _extract_optional_scalar(
+            text,
+            [
+                r"I_(?:phase_)?max\b[^0-9]*([0-9.,]+)`?\s*A(?:[_\s]?rms)?\b",
+                r"i_phase_max_arms\b[^0-9]*([0-9.,]+)`?\s*A?(?:[_\s]?rms)?\b",
+            ],
+        )
+
+    i_cont = _fenced_float("i_phase_cont_arms")
+    if i_cont is None:
+        i_cont = _extract_optional_scalar(
+            text,
+            [
+                r"I_(?:phase_)?cont\b[^0-9]*([0-9.,]+)`?\s*A(?:[_\s]?rms)?\b",
+                r"i_phase_cont_arms\b[^0-9]*([0-9.,]+)`?\s*A?(?:[_\s]?rms)?\b",
+            ],
+        )
+
+    required_checks: list[tuple[str, str, Optional[float]]] = [
+        ("Continuous active power", "continuous_active_power_w", p_cont_w),
+        ("Peak drive power", "peak_active_power_w", p_pk_w),
+        ("Base speed", "base_speed_rpm", n_base),
+        ("Maximum operating speed", "max_operating_speed_rpm", n_max),
+        ("Minimum DC-bus voltage", "v_dc_bus_min_v", v_min),
+        ("Peak phase current", "i_phase_max_arms", i_max),
+        ("Continuous phase current", "i_phase_cont_arms", i_cont),
+    ]
+    missing = [f"{label} ({key})" for label, key, val in required_checks if val is None]
+    if missing:
+        raise ValueError(
+            f"Missing required field(s) in {baseline_path}: {', '.join(missing)}. "
+            "Populate the fenced ```yaml feasibility-screen block or write the value with explicit SI units in Section 2."
+        )
+
+    assert p_cont_w is not None and p_pk_w is not None and n_base is not None
+    assert n_max is not None and v_min is not None and i_max is not None and i_cont is not None
+
+    if p_reg_w is None:
+        p_reg_w = p_pk_w
+        defaults_used.append(f"peak_regen_power_w={p_reg_w:g} W (defaulted to peak_active_power_w)")
+
+    os_fac = _fenced_float("overspeed_factor")
+    if os_fac is None:
+        os_fac = _extract_optional_scalar(
+            text,
+            [r"Overspeed\s+factor[:\s`*~]+([0-9.,]+)`?", r"overspeed_factor[^0-9]*([0-9.,]+)`?"],
+        )
+    if os_fac is None:
+        os_fac = 1.2
+        defaults_used.append("overspeed_factor=1.2 (defaulted)")
+
+    v_nom = _fenced_float("v_dc_bus_nominal_v")
+    if v_nom is None:
+        v_nom = _extract_optional_scalar(
+            text,
+            [r"V_dc(?:_bus)?_nom(?:inal)?\b[^0-9]*([0-9.,]+)`?\s*V\b", r"v_dc_bus_nominal_v\b[^0-9]*([0-9.,]+)`?"],
+        )
+    if v_nom is None:
+        v_nom = v_min
+        defaults_used.append(f"v_dc_bus_nominal_v={v_nom:g} V (defaulted to v_dc_bus_min_v)")
+
+    v_max = _fenced_float("v_dc_bus_max_v")
+    if v_max is None:
+        v_max = _extract_optional_scalar(
+            text,
+            [r"V_dc(?:_bus)?_max\b[^0-9]*([0-9.,]+)`?\s*V\b", r"v_dc_bus_max_v\b[^0-9]*([0-9.,]+)`?"],
+        )
+    if v_max is None:
+        v_max = v_nom
+        defaults_used.append(f"v_dc_bus_max_v={v_max:g} V (defaulted to v_dc_bus_nominal_v)")
+
+    v_reg = _fenced_float("v_dc_bus_regen_v")
+    if v_reg is None:
+        v_reg = _extract_optional_scalar(
+            text,
+            [r"V_dc(?:_bus)?_regen\b[^0-9]*([0-9.,]+)`?\s*V\b", r"v_dc_bus_regen_v\b[^0-9]*([0-9.,]+)`?"],
+        )
+    if v_reg is None:
+        v_reg = v_nom
+        defaults_used.append(f"v_dc_bus_regen_v={v_reg:g} V (defaulted to v_dc_bus_nominal_v)")
+
+    f_sw = _fenced_float("f_switching_pwm_hz")
+    if f_sw is None:
+        f_sw = _extract_value_with_unit(
+            text,
+            [
+                r"(?:f_sw|switching\s+frequency|f_switching_pwm_hz)[^0-9]*([0-9.,]+)`?\s*(kHz|Hz)\b",
+            ],
+            freq_units,
+        )
+    if f_sw is None:
+        f_sw = 20000.0
+        defaults_used.append("f_switching_pwm_hz=20000 Hz (defaulted)")
+
+    m_i = _fenced_float("inverter_modulation_index_max")
+    if m_i is None:
+        m_i = _extract_optional_scalar(
+            text,
+            [r"(?:m_i_max|inverter_modulation_index_max)[^0-9]*([0-9.,]+)`?"],
+        )
+    if m_i is None:
+        m_i = 0.95
+        defaults_used.append("inverter_modulation_index_max=0.95 (defaulted)")
+
+    min_ratio = _fenced_float("min_pwm_to_fund_ratio")
+    if min_ratio is None:
+        min_ratio = _extract_optional_scalar(
+            text,
+            [r"min_pwm_to_fund_ratio[^0-9]*([0-9.,]+)`?"],
+        )
+    if min_ratio is None:
+        min_ratio = 12.0
+        defaults_used.append("min_pwm_to_fund_ratio=12 (defaulted)")
+
+    plane_raw = fenced.get("power_measurement_plane")
+    if isinstance(plane_raw, str) and plane_raw.strip().lower() in ("shaft", "dc_bus", "ress"):
+        plane: Literal["shaft", "dc_bus", "ress"] = plane_raw.strip().lower()  # type: ignore[assignment]
+    else:
+        m_plane = re.search(r"power_measurement_plane[^a-z]*(shaft|dc_bus|ress)", text, re.IGNORECASE)
+        if m_plane:
+            plane = m_plane.group(1).lower()  # type: ignore[assignment]
+        else:
+            plane = "shaft"
+            defaults_used.append("power_measurement_plane='shaft' (defaulted)")
+
+    eta_est = _fenced_float("efficiency_est")
+    if eta_est is None:
+        eta_est = _extract_optional_scalar(text, [r"efficiency_est[^0-9]*([0-9.]+)"])
+    if eta_est is None:
+        eta_est = 0.96
+        defaults_used.append("efficiency_est=0.96 (defaulted)")
 
     return PartialScreenSpec(
         source_label=str(baseline_path),
-        peak_active_power_w=p_pk_kw * 1000.0,
-        continuous_active_power_w=p_cont_kw * 1000.0,
-        peak_regen_power_w=p_reg_kw * 1000.0,
+        peak_active_power_w=p_pk_w,
+        continuous_active_power_w=p_cont_w,
+        peak_regen_power_w=p_reg_w,
         base_speed_rpm=n_base,
         max_operating_speed_rpm=n_max,
         overspeed_factor=os_fac,
@@ -2064,11 +2319,12 @@ def parse_baseline_for_screen(baseline_path: Path) -> PartialScreenSpec:
         min_pwm_to_fund_ratio=min_ratio,
         power_measurement_plane=plane,
         efficiency_est=eta_est,
+        defaults_used=tuple(defaults_used),
     )
 
 
 def run_pre_topology_screen(spec: PartialScreenSpec) -> PreTopologyScreenResult:
-    """Q5: Evaluate m in {3, 6} x {ASC, AOC/policy} x {SPM, IPM xi=1.4/1.8/2.5} and p_max."""
+    """Evaluate m in {3, 6} x {ASC, AOC/policy} x {SPM, IPM xi=1.4/1.8/2.5} and p_max."""
     p_max_pwm = int(
         math.floor(60.0 * spec.f_switching_pwm_hz / (spec.min_pwm_to_fund_ratio * spec.max_operating_speed_rpm))
     )
@@ -2226,7 +2482,7 @@ def run_pre_topology_screen(spec: PartialScreenSpec) -> PreTopologyScreenResult:
 
 
 # ---------------------------------------------------------------------------
-# Q9: Gate-Reopen conflict report generator
+# Gate-Reopen conflict report generator
 # ---------------------------------------------------------------------------
 
 def write_feasibility_conflict_report(
@@ -2236,7 +2492,7 @@ def write_feasibility_conflict_report(
     reopened_gates: Sequence[int] = (2, 3),
     date_str: str | None = None,
 ) -> Path:
-    """Write docs/stage_outputs/feasibility_conflict_<YYYY-MM-DD>.md (Q9 Gate-Reopen protocol)."""
+    """Write docs/stage_outputs/feasibility_conflict_<YYYY-MM-DD>.md (Gate-Reopen protocol)."""
     day = date_str or dt.date.today().isoformat()
     out_dir = project_root / "docs" / "stage_outputs"
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -2271,7 +2527,7 @@ def write_feasibility_conflict_report(
 
     lines.extend([
         "",
-        "## 3. Quantified Single-Parameter Relaxations (Q6)",
+        "## 3. Quantified Single-Parameter Relaxations",
         "| Parameter | Current | Required | Delta | Provenance | Note |",
         "| :--- | :---: | :---: | :---: | :---: | :--- |",
     ])
@@ -2284,9 +2540,9 @@ def write_feasibility_conflict_report(
 
     lines.extend([
         "",
-        "## 4. Gate-Reopen Resolution Checklist (Q9)",
+        "## 4. Gate-Reopen Resolution Checklist",
         "1. Stop at proven infeasibility (this report created).",
-        "2. Review binding constraints and Q6 relaxations above.",
+        "2. Review binding constraints and single-parameter relaxations above.",
         "3. Human engineer selects the chosen relaxation/waiver/topology change.",
         "4. Bump `docs/Baseline_Requirements_Master.md` and `config/design_requirements.json` `project_metadata.version`.",
         "5. Re-run `python3 scripts/feasibility_screen.py --mode gate2` and `--mode gate3`.",

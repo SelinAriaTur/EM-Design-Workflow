@@ -414,3 +414,131 @@ def test_q4_operating_point_simultaneous_dq_failure() -> None:
     assert audit_fail.passed is False
     assert any("feasibility.operating_points:" in e for e in audit_fail.errors)
     assert "OP_LOW_TORQUE" in audit_fail.failing_operating_points
+
+
+def test_s3_feasibility_cli_returns_nonzero_and_writes_overall_status(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """S3: gate1/gate2 CLI returns non-zero when 0 rows pass and writes **Overall Status:** PASS/FAIL."""
+    infeasible = {
+        "peak_active_power_w": 900_000.0,
+        "continuous_active_power_w": 600_000.0,
+        "peak_regen_power_w": 500_000.0,
+        "base_speed_rpm": 5000.0,
+        "max_operating_speed_rpm": 20000.0,
+        "v_dc_bus_min_v": 300.0,
+        "v_dc_bus_nominal_v": 350.0,
+        "v_dc_bus_max_v": 400.0,
+        "i_phase_max_arms": 100.0,
+        "i_phase_cont_arms": 60.0,
+        "f_switching_pwm_hz": 12000.0,
+    }
+    p_bad = tmp_path / "bad.json"
+    p_bad.write_text(json.dumps(infeasible), encoding="utf-8")
+    out_bad = tmp_path / "screen_bad.md"
+    rc_bad = fs_cli.main(["--mode", "gate2", "--partial-json", str(p_bad), "--output", str(out_bad), "--json"])
+    assert rc_bad != 0
+    payload_bad = json.loads(capsys.readouterr().out)
+    assert payload_bad["passed"] is False
+    assert payload_bad["feasible_row_count"] == 0
+    assert "**Overall Status:** FAIL" in out_bad.read_text(encoding="utf-8")
+
+    feasible = {
+        "peak_active_power_w": 180_000.0,
+        "continuous_active_power_w": 90_000.0,
+        "base_speed_rpm": 7000.0,
+        "max_operating_speed_rpm": 18000.0,
+        "v_dc_bus_min_v": 600.0,
+        "i_phase_max_arms": 450.0,
+        "i_phase_cont_arms": 260.0,
+    }
+    p_ok = tmp_path / "ok.json"
+    p_ok.write_text(json.dumps(feasible), encoding="utf-8")
+    out_ok = tmp_path / "screen_ok.md"
+    rc_ok = fs_cli.main(["--mode", "gate1", "--partial-json", str(p_ok), "--output", str(out_ok), "--json"])
+    assert rc_ok == 0
+    payload_ok = json.loads(capsys.readouterr().out)
+    assert payload_ok["passed"] is True
+    assert payload_ok["feasible_row_count"] > 0
+    assert payload_ok["defaults_used"]
+    txt_ok = out_ok.read_text(encoding="utf-8")
+    assert "**Overall Status:** PASS" in txt_ok
+    assert "## Defaults Used During Parsing" in txt_ok
+
+
+def test_s7_parse_baseline_flexible_units_fenced_block_missing_and_defaults(tmp_path: Path) -> None:
+    """S7: parse_baseline_for_screen accepts W/kW/kHz prose, fenced YAML, plain missing errors, and defaults."""
+    # 1. Prose with W + parenthetical kW, wording variants, kHz switching freq
+    b_prose = tmp_path / "prose.md"
+    b_prose.write_text(
+        "- **Speed:** Base rotational speed `6,500 RPM` | Maximum operating speed `16,000 RPM`\n"
+        "- **Power:** Continuous active power `140,000 W` (`140 kW`) | Peak drive power: `260,000 W` (`260 kW`)\n"
+        "- **Inverter:** `V_dc_min` `580 V` | `I_max` `520 A rms` | `I_cont` `310 Arms` | switching frequency `24 kHz`\n",
+        encoding="utf-8",
+    )
+    spec_p = parse_baseline_for_screen(b_prose)
+    assert spec_p.continuous_active_power_w == pytest.approx(140_000.0)
+    assert spec_p.peak_active_power_w == pytest.approx(260_000.0)
+    assert spec_p.base_speed_rpm == pytest.approx(6500.0)
+    assert spec_p.max_operating_speed_rpm == pytest.approx(16000.0)
+    assert spec_p.f_switching_pwm_hz == pytest.approx(24000.0)
+    assert any("peak_regen_power_w" in d for d in spec_p.defaults_used)
+    assert any("overspeed_factor" in d for d in spec_p.defaults_used)
+
+    # 2. Fenced yaml feasibility-screen block
+    b_fence = tmp_path / "fenced.md"
+    b_fence.write_text(
+        "# Baseline\n\n"
+        "```yaml feasibility-screen\n"
+        "peak_active_power_w: 220000\n"
+        "continuous_active_power_w: 110000\n"
+        "peak_regen_power_w: 190000\n"
+        "base_speed_rpm: 7000\n"
+        "max_operating_speed_rpm: 18000\n"
+        "overspeed_factor: 1.25\n"
+        "v_dc_bus_min_v: 600\n"
+        "v_dc_bus_nominal_v: 750\n"
+        "v_dc_bus_regen_v: 720\n"
+        "v_dc_bus_max_v: 880\n"
+        "i_phase_max_arms: 480\n"
+        "i_phase_cont_arms: 280\n"
+        "f_switching_pwm_hz: 20000\n"
+        "inverter_modulation_index_max: 0.95\n"
+        "min_pwm_to_fund_ratio: 12\n"
+        "power_measurement_plane: shaft\n"
+        "efficiency_est: 0.96\n"
+        "```\n",
+        encoding="utf-8",
+    )
+    spec_f = parse_baseline_for_screen(b_fence)
+    assert spec_f.continuous_active_power_w == pytest.approx(110_000.0)
+    assert spec_f.defaults_used == ()
+
+    # 3. Missing required field names it in plain language
+    b_miss = tmp_path / "missing.md"
+    b_miss.write_text("Base speed `6000` RPM\nMax operating speed `15000` RPM\n", encoding="utf-8")
+    with pytest.raises(ValueError) as exc_info:
+        parse_baseline_for_screen(b_miss)
+    msg = str(exc_info.value)
+    assert "Continuous active power" in msg
+    assert "Peak drive power" in msg
+    assert "Minimum DC-bus voltage" in msg
+
+
+def test_s2_mass_front_accounts_for_bore_sleeve_thickness() -> None:
+    """S2: Increasing stator_bore_sleeve_thickness_m shrinks magnet outer radius in mass front."""
+    raw_no_slv = _base_6ph_spm_dict(i_max=600.0, i_cont=320.0)
+    raw_no_slv["winding_and_cooling"]["stator_bore_sleeve_thickness_m"] = 0.0
+    raw_with_slv = copy.deepcopy(raw_no_slv)
+    raw_with_slv["winding_and_cooling"]["stator_bore_sleeve_thickness_m"] = 0.0008
+    front_0 = compute_min_active_mass_vs_jcu_front(DesignRequirements.model_validate(raw_no_slv))
+    front_8 = compute_min_active_mass_vs_jcu_front(DesignRequirements.model_validate(raw_with_slv))
+    assert front_0.points and front_8.points
+    # Bore sleeve increases effective magnetic gap, so minimum active mass cannot decrease
+    valid_pairs = [
+        (p0.min_active_mass_kg, p8.min_active_mass_kg)
+        for p0, p8 in zip(front_0.points, front_8.points)
+        if p0.min_active_mass_kg is not None and p8.min_active_mass_kg is not None
+    ]
+    assert valid_pairs
+    assert any(m8 > m0 for m0, m8 in valid_pairs)

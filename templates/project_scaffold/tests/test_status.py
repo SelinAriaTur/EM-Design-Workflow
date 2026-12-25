@@ -425,6 +425,25 @@ def test_walk_all_22_prompts_exactly_once_in_order(
     deliv = proj / "docs" / "deliverables"
     deliv.mkdir(parents=True, exist_ok=True)
     (deliv / "design_report_v1.md").write_text("# Report\n", encoding="utf-8")
+    (deliv / "design_package_summary.json").write_text(
+        json.dumps(
+            {
+                "gate7_checklist": [
+                    {
+                        "gate_item": "Regulatory & Homologation Audit",
+                        "criterion": "ok",
+                        "measured": "ok",
+                        "status": "PASS",
+                    }
+                ],
+                "cad_manifest": {
+                    "step_roundtrip_passed": True,
+                    "dxf_check_passed": True,
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
     baseline.write_text(
         baseline.read_text(encoding="utf-8").replace(
             "Baseline v2 (Stage 2 Locked)", "Baseline v3 (Design Freeze)"
@@ -595,11 +614,15 @@ def test_status_holds_gate3_on_mtpa_infeasible_without_waiver_and_tracks_reopene
     assert rep_no_doc["checks"]["config_early_fw_waiver_missing_baseline"] is True
     assert rep_no_doc["gate_auto_passed"][3] is False
 
-    # Recording early_fw_waiver in Baseline_Requirements_Master.md clears the waiver blocker
+    # Recording a filled-in APPROVED Early Field-Weakening Waiver Record clears the waiver blocker
     baseline_path = proj / "docs" / "Baseline_Requirements_Master.md"
     baseline_path.write_text(
         baseline_path.read_text(encoding="utf-8")
-        + "\n- Base-speed control waiver: `early_fw_waiver` approved by human engineer.\n",
+        + "\n### Early Field-Weakening Waiver Record\n"
+        + "- **Status:** `APPROVED`\n"
+        + "- **Approver:** Chief Engineer\n"
+        + "- **Date (YYYY-MM-DD):** `2026-12-25`\n"
+        + "- **Rationale:** Accepted early field-weakening for low-SOC corner.\n",
         encoding="utf-8",
     )
     rep_waived = st.collect_status(proj)
@@ -834,17 +857,21 @@ def test_deliverables_summary_cad_manifest_and_envelope_plot_checks(
     assert any("torque_power_speed_analytical.png missing" in w for w in rep_pending["warnings"])
     assert any("torque_power_speed_fea.png missing" in w for w in rep_pending["warnings"])
 
-    # Confirm saturation and pass checklist -> Gate 7 clears.
+    # Confirm saturation and pass checklist with valid CAD manifest -> Gate 7 clears.
     summary_payload["gate7_checklist"][0]["status"] = "PASS"
     summary_payload["em_summary"]["saturation_exceedance_confirmed"] = True
     summary_path.write_text(json.dumps(summary_payload), encoding="utf-8")
+    cad_dir = deliv / "cad"
+    cad_dir.mkdir(parents=True, exist_ok=True)
+    (cad_dir / "cad_manifest.json").write_text(
+        json.dumps({"step_roundtrip_passed": True, "dxf_check_passed": True}),
+        encoding="utf-8",
+    )
     rep_pass = st.collect_status(proj)
     assert rep_pass["gate_auto_passed"][7] is True
     assert not any("magnetic saturation:" in f for f in rep_pass["engineering_flags"])
 
     # Standalone cad_manifest.json with failed STEP round-trip holds Gate 7.
-    cad_dir = deliv / "cad"
-    cad_dir.mkdir(parents=True, exist_ok=True)
     (cad_dir / "cad_manifest.json").write_text(
         json.dumps({"step_roundtrip_passed": False, "dxf_check_passed": True}),
         encoding="utf-8",
@@ -853,3 +880,274 @@ def test_deliverables_summary_cad_manifest_and_envelope_plot_checks(
     assert rep_cad_fail["held_gate"] == 7
     assert rep_cad_fail["gate_auto_passed"][7] is False
     assert any("CAD verification failed" in b for b in rep_cad_fail["blockers"])
+
+
+def test_s1_demag_flag_covers_zero_and_negative_hk_margin(tmp_path: Path) -> None:
+    """S1: Flag every hk_margin_pct < 5 (incl. 0 and negative) and show irreversible_flux_drop_pct."""
+    proj = _seed_project(tmp_path, "s1_demag")
+    deliv = proj / "docs" / "deliverables"
+    deliv.mkdir(parents=True, exist_ok=True)
+    (deliv / "design_package_summary.json").write_text(
+        json.dumps(
+            {
+                "gate7_checklist": [{"gate_item": "A", "criterion": "c", "measured": "m", "status": "PASS"}],
+                "cad_manifest": {"step_roundtrip_passed": True, "dxf_check_passed": True},
+                "fault_cases": [
+                    {"case_id": "CASE-NEG", "hk_margin_pct": -2.5, "irreversible_flux_drop_pct": 0.42},
+                    {"case_id": "CASE-ZERO", "hk_margin_pct": 0.0, "irreversible_flux_drop_pct": None},
+                    {"case_id": "CASE-TIGHT", "hk_margin_pct": 3.2, "irreversible_flux_drop_pct": 0.05},
+                    {"case_id": "CASE-OK", "hk_margin_pct": 6.0, "irreversible_flux_drop_pct": 0.0},
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    res = st._inspect_deliverables_summary(proj)
+    flags = res["flags"]
+    assert len(flags) == 3
+    neg_flag = next(f for f in flags if "CASE-NEG" in f)
+    assert "CRITICAL" in neg_flag and "passes ONLY" in neg_flag and "0.42%" in neg_flag
+    zero_flag = next(f for f in flags if "CASE-ZERO" in f)
+    assert "CRITICAL" in zero_flag and "irreversible_flux_drop_pct=N/A" in zero_flag
+    tight_flag = next(f for f in flags if "CASE-TIGHT" in f)
+    assert "CRITICAL" not in tight_flag and "0.05%" in tight_flag
+
+
+def test_s3_status_holds_gates_on_failed_feasibility_screen(tmp_path: Path) -> None:
+    """S3: feasibility_screen_gate1/2.md reporting FAIL holds Gate 1 / Gate 2."""
+    proj = _seed_project(tmp_path, "s3_screen_hold")
+    stage_out = proj / "docs" / "stage_outputs"
+    stage_out.mkdir(parents=True, exist_ok=True)
+    (stage_out / "feasibility_screen_gate1.md").write_text(
+        "# Pre-Topology Feasibility Screen — GATE1 — FAIL\n\n**Overall Status:** FAIL (0 / 16 feasible rows)\n",
+        encoding="utf-8",
+    )
+    (stage_out / "feasibility_screen_gate2.md").write_text(
+        "# Pre-Topology Feasibility Screen — GATE2 — PASS\n\n**Overall Status:** PASS (4 / 16 feasible rows)\n",
+        encoding="utf-8",
+    )
+    rep = st.collect_status(proj)
+    assert rep["checks"]["outputs"]["feasibility_screen_gate1_status"] == "fail"
+    assert rep["checks"]["outputs"]["feasibility_screen_gate1"] is False
+    assert rep["checks"]["outputs"]["feasibility_screen_gate2_status"] == "pass"
+    assert rep["gate_auto_passed"][1] is False
+    assert "FAIL" in st.format_status(rep)
+
+
+def test_s4_gate7_holds_on_missing_summary_empty_checklist_missing_cad_and_non_true_checks(
+    tmp_path: Path,
+) -> None:
+    """S4: Missing summary, empty checklist, missing CAD manifest, or non-True CAD flags hold Gate 7."""
+    # (a) Missing design_package_summary.json
+    p_a = _seed_project(tmp_path, "s4_a")
+    res_a = st._inspect_deliverables_summary(p_a)
+    assert any("design_package_summary.json missing" in r for r in res_a["gate7_hold_reasons"])
+
+    # (b) Empty gate7_checklist
+    p_b = _seed_project(tmp_path, "s4_b")
+    d_b = p_b / "docs" / "deliverables"
+    d_b.mkdir(parents=True, exist_ok=True)
+    (d_b / "design_package_summary.json").write_text(
+        json.dumps({"gate7_checklist": [], "cad_manifest": {"step_roundtrip_passed": True, "dxf_check_passed": True}}),
+        encoding="utf-8",
+    )
+    res_b = st._inspect_deliverables_summary(p_b)
+    assert res_b["gate7_checklist_empty"] is True
+    assert any("empty or missing gate7_checklist" in r for r in res_b["gate7_hold_reasons"])
+
+    # (c) Missing CAD manifest
+    p_c = _seed_project(tmp_path, "s4_c")
+    d_c = p_c / "docs" / "deliverables"
+    d_c.mkdir(parents=True, exist_ok=True)
+    (d_c / "design_package_summary.json").write_text(
+        json.dumps({"gate7_checklist": [{"gate_item": "X", "status": "PASS"}]}),
+        encoding="utf-8",
+    )
+    res_c = st._inspect_deliverables_summary(p_c)
+    assert res_c["cad_manifest_missing"] is True
+    assert any("CAD manifest missing" in r for r in res_c["gate7_hold_reasons"])
+
+    # (d) step_roundtrip_passed=None / omitted -> cad_failed True
+    p_d = _seed_project(tmp_path, "s4_d")
+    d_d = p_d / "docs" / "deliverables"
+    d_d.mkdir(parents=True, exist_ok=True)
+    (d_d / "design_package_summary.json").write_text(
+        json.dumps(
+            {
+                "gate7_checklist": [{"gate_item": "X", "status": "PASS"}],
+                "cad_manifest": {"step_roundtrip_passed": None, "dxf_check_passed": True},
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert st._inspect_deliverables_summary(p_d)["cad_failed"] is True
+
+    # (e) dxf_check_passed omitted -> cad_failed True
+    (d_d / "design_package_summary.json").write_text(
+        json.dumps(
+            {
+                "gate7_checklist": [{"gate_item": "X", "status": "PASS"}],
+                "cad_manifest": {"step_roundtrip_passed": True},
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert st._inspect_deliverables_summary(p_d)["cad_failed"] is True
+
+
+def test_s5_status_waiver_accepted_validation(tmp_path: Path) -> None:
+    """S5: Valid WAIVER_ACCEPTED clears Gate 7 separately; invalid or statutory holds Gate 7."""
+    valid_w = {"approver": "Lead Eng", "date": "2026-12-25", "rationale": "Accepted assumption."}
+    proj = _seed_project(tmp_path, "s5_status")
+    deliv = proj / "docs" / "deliverables"
+    deliv.mkdir(parents=True, exist_ok=True)
+    summary_path = deliv / "design_package_summary.json"
+
+    # Valid WAIVER_ACCEPTED on gate7_checklist & engineering_assumption compliance row
+    summary_path.write_text(
+        json.dumps(
+            {
+                "gate7_checklist": [
+                    {"gate_item": "Inverter", "status": "WAIVER_ACCEPTED", "waivers": [valid_w]}
+                ],
+                "compliance_matrix": [
+                    {
+                        "constraint_id": "ENG-01",
+                        "status": "WAIVER_ACCEPTED",
+                        "source_category": "engineering_assumption",
+                        "waiver": valid_w,
+                    }
+                ],
+                "cad_manifest": {"step_roundtrip_passed": True, "dxf_check_passed": True},
+            }
+        ),
+        encoding="utf-8",
+    )
+    res_ok = st._inspect_deliverables_summary(proj)
+    assert res_ok["gate7_hold_reasons"] == []
+    assert res_ok["waiver_accepted_items"] == ["Inverter"]
+
+    # Statutory WAIVER_ACCEPTED holds Gate 7
+    summary_path.write_text(
+        json.dumps(
+            {
+                "gate7_checklist": [{"gate_item": "Reg", "status": "PASS"}],
+                "compliance_matrix": [
+                    {
+                        "constraint_id": "REG-01",
+                        "status": "WAIVER_ACCEPTED",
+                        "source_category": "statutory",
+                        "waiver": valid_w,
+                    }
+                ],
+                "cad_manifest": {"step_roundtrip_passed": True, "dxf_check_passed": True},
+            }
+        ),
+        encoding="utf-8",
+    )
+    res_stat = st._inspect_deliverables_summary(proj)
+    assert any("INVALID WAIVER_ACCEPTED" in r for r in res_stat["gate7_hold_reasons"])
+
+
+def test_s6_baseline_early_fw_waiver_requires_dedicated_filled_record(tmp_path: Path) -> None:
+    """S6: Shipped template and casual mentions return False; filled APPROVED record returns True."""
+    repo_template = SCAFFOLD_ROOT.parent / "Baseline_Requirements_Master.md"
+    assert st._baseline_has_early_fw_waiver(repo_template) is False
+
+    # Casual inline mention returns False
+    p_casual = tmp_path / "casual.md"
+    p_casual.write_text(
+        "Base-Speed Control Mode `mtpa` (`mtpa` | `early_fw_waiver`)\n", encoding="utf-8"
+    )
+    assert st._baseline_has_early_fw_waiver(p_casual) is False
+
+    # Template section still NOT_REQUESTED / placeholders returns False
+    p_placeholder = tmp_path / "placeholder.md"
+    p_placeholder.write_text(
+        "### Early Field-Weakening Waiver Record\n"
+        "- **Status:** `APPROVED`\n"
+        "- **Approver:** `____`\n"
+        "- **Date (YYYY-MM-DD):** `2026-12-25`\n"
+        "- **Rationale:** Validated.\n",
+        encoding="utf-8",
+    )
+    assert st._baseline_has_early_fw_waiver(p_placeholder) is False
+
+    # Filled APPROVED record returns True
+    p_ok = tmp_path / "approved.md"
+    p_ok.write_text(
+        "### Early Field-Weakening Waiver Record\n"
+        "- **Status:** `APPROVED` (`NOT_REQUESTED` | `APPROVED`)\n"
+        "- **Approver:** Principal Engineer\n"
+        "- **Date (YYYY-MM-DD):** `2026-12-25`\n"
+        "- **Rationale:** Low-SOC corner requires 5% early field weakening.\n",
+        encoding="utf-8",
+    )
+    assert st._baseline_has_early_fw_waiver(p_ok) is True
+
+
+def test_status_detects_cad_clash_wc_mass_flag_stale_audit_and_scaffold_drift(tmp_path: Path) -> None:
+    """Group C/D: status.py surfaces CAD clashes, RSS/WC active-mass flags, stale gate7_audit, and scaffold drift."""
+    import hashlib
+
+    proj = _seed_project(tmp_path, "g7_hardening")
+    deliv = proj / "docs" / "deliverables"
+    deliv.mkdir(parents=True, exist_ok=True)
+    summary_path = deliv / "design_package_summary.json"
+    summary_payload = {
+        "gate7_checklist": [
+            {"gate_item": "CAD", "criterion": "ok", "measured": "ok", "status": "PASS"}
+        ],
+        "cad_manifest": {
+            "step_roundtrip_passed": True,
+            "dxf_check_passed": True,
+            "assembly_interference_passed": False,
+            "interference_pairs": [{"part_a": "shaft", "part_b": "bearings", "overlap_volume_cm3": 23.7}],
+        },
+        "bom_and_mass": {
+            "summary": {
+                "regulatory_active_mass_limit_kg": 24.0,
+                "passes_active_mass_worst_case": False,
+                "active_plus_insulation_rss_kg": {"max_kg": 24.26},
+                "active_plus_insulation_worst_case_kg": {"max_kg": 24.77},
+            }
+        },
+    }
+    summary_path.write_text(json.dumps(summary_payload), encoding="utf-8")
+    actual_sha = hashlib.sha256(summary_path.read_bytes()).hexdigest()
+
+    # Stale gate7_audit.md referencing wrong Summary SHA-256
+    audit_path = proj / "docs" / "gate7_audit.md"
+    audit_path.write_text("Summary SHA-256: `000000000000deadbeef`\n", encoding="utf-8")
+
+    # Scaffold drift in library_lock.json
+    (proj / "library_lock.json").write_text(
+        json.dumps(
+            {
+                "upstream_repo": "EM-Design-Workflow",
+                "upstream_commit_sha": "bbbbbbb1111111",
+                "scaffold_commit_sha": "aaaaaaa0000000",
+                "selected_materials": [],
+                "selected_standards": [],
+                "files": [],
+                "link_only_pdfs": [],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    rep = st.collect_status(proj)
+    ds = rep["checks"]["deliverables_summary"]
+    assert ds["cad_failed"] is True
+    assert any("interference" in r.lower() for r in ds["gate7_hold_reasons"])
+    assert any("stale design_package_summary.json" in r for r in ds["gate7_hold_reasons"])
+    assert any("active mass tolerance" in f for f in ds["flags"])
+    assert any("scaffold drift" in w for w in rep["warnings"])
+
+    # Matching Summary SHA-256 clears staleness hold
+    audit_path.write_text(f"Summary SHA-256: `{actual_sha}`\n", encoding="utf-8")
+    rep2 = st.collect_status(proj)
+    assert not any(
+        "stale design_package_summary.json" in r
+        for r in rep2["checks"]["deliverables_summary"]["gate7_hold_reasons"]
+    )

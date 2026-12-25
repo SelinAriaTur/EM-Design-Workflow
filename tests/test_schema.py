@@ -230,8 +230,6 @@ def _validate_cross_field_invariants(cfg: dict[str, Any]) -> list[str]:
                     errors.append(
                         f"{fc['case_id']}: fixed_vector current magnitude {i_mag:.1f} A_pk exceeds inverter ceiling {i_pk_lim:.1f} A_pk."
                     )
-    if wind.get("stator_bore_sleeve_thickness_m", 0.0) >= env["mechanical_airgap_min_m"]:
-        errors.append("stator_bore_sleeve_thickness_m must be strictly smaller than mechanical_airgap_min_m.")
     if cfg.get("rotor_sleeve") is not None and cfg["rotor_sleeve"]["max_operating_temp_c"] < mag["t_magnet_max_c"]:
         errors.append("rotor_sleeve.max_operating_temp_c cannot be lower than permanent_magnet.t_magnet_max_c.")
     return errors
@@ -527,7 +525,6 @@ def test_invalid_schema_configs_rejected(mutator) -> None:
         lambda c: c["regulatory_envelope"].update({"non_active_axial_allowance_m": 0.35}),
         lambda c: c["demagnetization_fault_cases"][0].update({"i_d_pk_a": None}),
         lambda c: c["demagnetization_fault_cases"][0].update({"i_q_pk_a": 1200.0}),
-        lambda c: c["winding_and_cooling"].update({"stator_bore_sleeve_thickness_m": 0.0012}),
         lambda c: c["rotor_sleeve"].update({"max_operating_temp_c": 180.0}),
         lambda c: c["stator_steel"].update({"lamination_thickness_m": 0.00002}),
         lambda c: c["duty_cycle_and_objectives"].update({"continuous_active_power_w": 400000.0}),
@@ -694,3 +691,22 @@ def test_schema_and_pydantic_loader_required_nullable_parity() -> None:
         assert schema_errs, f"Schema unexpectedly accepted {mut.__name__}"
         with pytest.raises(ValidationError):
             DesignRequirements.model_validate(cfg)
+
+
+def test_bore_sleeve_not_capped_by_net_airgap_floor() -> None:
+    """S2: mechanical_airgap_min_m is net clearance, so bore sleeve thickness may exceed the net floor."""
+    import sys
+
+    scaffold_dir = str(REPO_ROOT / "templates" / "project_scaffold")
+    if scaffold_dir not in sys.path:
+        sys.path.insert(0, scaffold_dir)
+    from src.config_loader import DesignRequirements
+
+    schema = _load_schema()
+    cfg = copy.deepcopy(_sample_spm_halbach_config())
+    cfg["regulatory_envelope"]["mechanical_airgap_min_m"] = 0.0010
+    cfg["winding_and_cooling"]["stator_bore_sleeve_thickness_m"] = 0.0012
+    assert _validate_against_schema_node(cfg, schema) == []
+    assert _validate_cross_field_invariants(cfg) == []
+    loaded = DesignRequirements.model_validate(cfg)
+    assert loaded.winding_and_cooling.stator_bore_sleeve_thickness_m == pytest.approx(0.0012)

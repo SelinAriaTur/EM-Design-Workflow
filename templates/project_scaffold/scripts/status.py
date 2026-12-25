@@ -14,6 +14,7 @@ if sys.version_info < (3, 11):
 import argparse
 import csv
 import datetime as dt
+import hashlib
 import importlib.util
 import json
 import math
@@ -43,16 +44,102 @@ from src.reference_utils import validate_references_links  # noqa: E402
 _DOC_STATUS_RE = re.compile(r"\*\*Document Status:\*\*\s*`?([^`\n]+)`?", re.IGNORECASE)
 _CONFLICT_STATUS_RE = re.compile(r"\*\*Status:\*\*\s*`?([^`\n]+)`?", re.IGNORECASE)
 _REOPENED_GATES_RE = re.compile(r"\*\*Reopened Gates:\*\*\s*([^\n]+)", re.IGNORECASE)
-_BASELINE_WAIVER_RE = re.compile(
-    r"(early_fw_waiver|base[-\s]?speed\s+waiver|early\s+field[-\s]?weakening\s+waiver)",
-    re.IGNORECASE,
+_EARLY_FW_WAIVER_SECTION_RE = re.compile(
+    r"^###\s+Early\s+Field[-\s]?Weakening\s+Waiver\s+Record\b.*?(?=^#{2,3}\s+|\n---\s*$|\Z)",
+    re.IGNORECASE | re.MULTILINE | re.DOTALL,
 )
+_SCREEN_OVERALL_STATUS_RE = re.compile(
+    r"\*\*Overall\s+Status:\*\*\s*`?(PASS|FAIL)\b", re.IGNORECASE
+)
+_SCREEN_HEADING_STATUS_RE = re.compile(
+    r"^#\s+Pre-Topology\s+Feasibility\s+Screen[^\n]*?[—-]\s*(PASS|FAIL)\s*$",
+    re.IGNORECASE | re.MULTILINE,
+)
+_PLACEHOLDER_VALUES = frozenset({"", "tbd", "n/a", "na", "none", "todo", "pending", "null"})
+
+
+def _is_filled_non_placeholder(val: str) -> bool:
+    cleaned = val.strip().strip("`").strip()
+    if cleaned.lower() in _PLACEHOLDER_VALUES:
+        return False
+    if "____" in cleaned or ("<" in cleaned and ">" in cleaned):
+        return False
+    return True
+
+
+def _is_valid_iso_date(val: Any) -> bool:
+    if not isinstance(val, str):
+        return False
+    cleaned = val.strip().strip("`").strip()
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", cleaned):
+        return False
+    try:
+        dt.date.fromisoformat(cleaned)
+    except ValueError:
+        return False
+    return True
+
+
+def _is_valid_waiver_dict(w: Any) -> bool:
+    if not isinstance(w, dict):
+        return False
+    approver = w.get("approver")
+    rationale = w.get("rationale")
+    return (
+        isinstance(approver, str)
+        and _is_filled_non_placeholder(approver)
+        and isinstance(rationale, str)
+        and _is_filled_non_placeholder(rationale)
+        and _is_valid_iso_date(w.get("date"))
+    )
 
 
 def _baseline_has_early_fw_waiver(baseline_path: Path) -> bool:
+    """Return True only if Baseline has a dedicated, filled-in APPROVED Early FW Waiver Record."""
     if not baseline_path.is_file():
         return False
-    return _BASELINE_WAIVER_RE.search(baseline_path.read_text(encoding="utf-8")) is not None
+    text = baseline_path.read_text(encoding="utf-8")
+    sec = _EARLY_FW_WAIVER_SECTION_RE.search(text)
+    if not sec:
+        return False
+    fields: dict[str, str] = {}
+    for line in sec.group(0).splitlines():
+        m = re.match(r"^\s*-\s*\*\*([^*]+?):\*\*\s*(.+?)\s*$", line)
+        if not m:
+            continue
+        key = m.group(1).strip().lower()
+        val = m.group(2).strip()
+        # Strip trailing template hint parentheticals like "(`NOT_REQUESTED` | `APPROVED`)"
+        val = re.sub(r"\s*\([^)]*\|[^)]*\)\s*$", "", val).strip()
+        val = val.strip("`").strip()
+        fields[key] = val
+
+    status_val = fields.get("status", "").upper()
+    approver = fields.get("approver", "")
+    date_val = fields.get("date (yyyy-mm-dd)") or fields.get("date", "")
+    rationale = fields.get("rationale", "")
+    return (
+        status_val == "APPROVED"
+        and _is_filled_non_placeholder(approver)
+        and _is_valid_iso_date(date_val)
+        and _is_filled_non_placeholder(rationale)
+    )
+
+
+def _inspect_feasibility_screen_report(path: Path) -> str:
+    """Return 'missing', 'pass', or 'fail' for a Gate 1/2 feasibility_screen markdown report."""
+    if not path.is_file():
+        return "missing"
+    text = path.read_text(encoding="utf-8")
+    m = _SCREEN_OVERALL_STATUS_RE.search(text)
+    if m:
+        return m.group(1).lower()
+    m_hdr = _SCREEN_HEADING_STATUS_RE.search(text)
+    if m_hdr:
+        return m_hdr.group(1).lower()
+    if "| **FAIL** |" in text and "| **PASS** |" not in text:
+        return "fail"
+    return "pass"
 
 
 def _scan_open_feasibility_conflicts(project_root: Path) -> tuple[list[str], list[int]]:
@@ -473,14 +560,22 @@ def _inspect_deliverables_summary(project_root: Path) -> dict[str, Any]:
 
     result: dict[str, Any] = {
         "summary_present": summary_path.is_file(),
+        "gate7_checklist_empty": False,
         "cad_manifest_present": standalone_cad_path is not None,
+        "cad_manifest_missing": False,
         "error": None,
         "gate7_hold_reasons": [],
         "failed_items": [],
         "pending_items": [],
+        "waiver_accepted_items": [],
         "cad_failed": False,
         "flags": [],
     }
+
+    if not summary_path.is_file():
+        result["gate7_hold_reasons"].append(
+            "docs/deliverables/design_package_summary.json missing"
+        )
 
     embedded_cad: dict[str, Any] | None = None
     if summary_path.is_file():
@@ -493,18 +588,65 @@ def _inspect_deliverables_summary(project_root: Path) -> dict[str, Any]:
             result["error"] = "docs/deliverables/design_package_summary.json must be a JSON object"
             return result
 
-        for item in data.get("gate7_checklist") or []:
-            if not isinstance(item, dict):
-                continue
-            status_val = str(item.get("status", "")).upper()
-            gate_item = str(item.get("gate_item", "unknown"))
-            measured = str(item.get("measured", ""))
-            if status_val == "FAIL":
-                result["failed_items"].append(gate_item)
-                result["gate7_hold_reasons"].append(f"Gate 7 FAIL: {gate_item} ({measured})")
-            elif status_val == "PENDING":
-                result["pending_items"].append(gate_item)
-                result["gate7_hold_reasons"].append(f"Gate 7 PENDING: {gate_item} ({measured})")
+        checklist = data.get("gate7_checklist")
+        if not isinstance(checklist, list) or not checklist:
+            result["gate7_checklist_empty"] = True
+            result["gate7_hold_reasons"].append(
+                "docs/deliverables/design_package_summary.json has empty or missing gate7_checklist"
+            )
+        else:
+            for item in checklist:
+                if not isinstance(item, dict):
+                    continue
+                status_val = str(item.get("status", "")).upper()
+                gate_item = str(item.get("gate_item", "unknown"))
+                measured = str(item.get("measured", ""))
+                if status_val == "PASS":
+                    continue
+                if status_val in ("FAIL", "WAIVER_REQ"):
+                    result["failed_items"].append(gate_item)
+                    result["gate7_hold_reasons"].append(
+                        f"Gate 7 {status_val}: {gate_item} ({measured})"
+                    )
+                elif status_val == "PENDING":
+                    result["pending_items"].append(gate_item)
+                    result["gate7_hold_reasons"].append(
+                        f"Gate 7 PENDING: {gate_item} ({measured})"
+                    )
+                elif status_val == "WAIVER_ACCEPTED":
+                    waivers = item.get("waivers")
+                    if isinstance(waivers, list) and waivers and all(_is_valid_waiver_dict(w) for w in waivers):
+                        result["waiver_accepted_items"].append(gate_item)
+                    else:
+                        result["failed_items"].append(gate_item)
+                        result["gate7_hold_reasons"].append(
+                            f"Gate 7 INVALID WAIVER_ACCEPTED: {gate_item} "
+                            "(requires approver, valid YYYY-MM-DD date, and rationale)"
+                        )
+                else:
+                    result["failed_items"].append(gate_item)
+                    result["gate7_hold_reasons"].append(
+                        f"Gate 7 UNKNOWN status {status_val!r}: {gate_item} ({measured})"
+                    )
+
+        comp_matrix = data.get("compliance_matrix")
+        if isinstance(comp_matrix, list):
+            for row in comp_matrix:
+                if not isinstance(row, dict):
+                    continue
+                cid = str(row.get("constraint_id", "unknown"))
+                r_status = str(row.get("status", "")).upper()
+                if r_status in ("FAIL", "WAIVER_REQ"):
+                    msg = f"Compliance {r_status}: {cid}"
+                    if msg not in result["gate7_hold_reasons"]:
+                        result["gate7_hold_reasons"].append(msg)
+                elif r_status == "WAIVER_ACCEPTED":
+                    if row.get("source_category") != "engineering_assumption" or not _is_valid_waiver_dict(row.get("waiver")):
+                        result["failed_items"].append(f"compliance:{cid}")
+                        result["gate7_hold_reasons"].append(
+                            f"Compliance INVALID WAIVER_ACCEPTED: {cid} "
+                            "(only source_category='engineering_assumption' with approver/date/rationale allowed)"
+                        )
 
         em = data.get("em_summary") if isinstance(data.get("em_summary"), dict) else {}
         req = data.get("requirements") if isinstance(data.get("requirements"), dict) else {}
@@ -540,10 +682,47 @@ def _inspect_deliverables_summary(project_root: Path) -> dict[str, Any]:
                 continue
             hk_margin = fc.get("hk_margin_pct")
             cid = fc.get("case_id", "unknown")
-            if isinstance(hk_margin, (int, float)) and 0.0 < hk_margin < 5.0:
+            if isinstance(hk_margin, (int, float)) and not isinstance(hk_margin, bool) and hk_margin < 5.0:
+                flux_drop = fc.get("irreversible_flux_drop_pct")
+                drop_str = (
+                    f"{flux_drop:.2f}%"
+                    if isinstance(flux_drop, (int, float)) and not isinstance(flux_drop, bool)
+                    else "N/A"
+                )
+                if hk_margin <= 0.0:
+                    result["flags"].append(
+                        f"demag margin CRITICAL: {cid} has non-positive H_k margin {hk_margin:.2f}% (<= 0.0%; "
+                        f"irreversible_flux_drop_pct={drop_str}) — passes ONLY on verified nonlinear recoil "
+                        "flux drop (< 1.0%) and requires explicit confirmation before freeze."
+                    )
+                else:
+                    result["flags"].append(
+                        f"demag margin: {cid} has tight H_k margin {hk_margin:.2f}% (< 5.0%; "
+                        f"irreversible_flux_drop_pct={drop_str}) — verify nonlinear recoil re-solve "
+                        "(< 1.0% flux drop) and confirm before freeze."
+                    )
+
+        bom_sec = data.get("bom_and_mass") if isinstance(data.get("bom_and_mass"), dict) else {}
+        bom_sum = bom_sec.get("summary") if isinstance(bom_sec.get("summary"), dict) else {}
+        if bom_sum:
+            lim_kg = bom_sum.get("regulatory_active_mass_limit_kg")
+            rss_obj = bom_sum.get("active_plus_insulation_rss_kg") or {}
+            wc_obj = bom_sum.get("active_plus_insulation_worst_case_kg") or {}
+            wc_pass = bom_sum.get("passes_active_mass_worst_case")
+            rss_max = rss_obj.get("max_kg") if isinstance(rss_obj, dict) else None
+            wc_max = wc_obj.get("max_kg") if isinstance(wc_obj, dict) else None
+            if (
+                isinstance(lim_kg, (int, float))
+                and (
+                    wc_pass is False
+                    or (isinstance(rss_max, (int, float)) and rss_max > lim_kg)
+                )
+            ):
+                rss_str = f"{rss_max:.3f} kg" if isinstance(rss_max, (int, float)) else "N/A"
+                wc_str = f"{wc_max:.3f} kg" if isinstance(wc_max, (int, float)) else "N/A"
                 result["flags"].append(
-                    f"demag margin: {cid} has tight H_k margin {hk_margin:.2f}% (< 5.0%) — "
-                    "verify nonlinear recoil re-solve (< 1% flux drop) and confirm before freeze."
+                    f"active mass tolerance: nominal passes <= {lim_kg:.2f} kg, "
+                    f"but RSS max={rss_str} / worst-case max={wc_str} exceeds limit — tighten tolerances or confirm."
                 )
 
         if isinstance(data.get("cad_manifest"), dict):
@@ -560,9 +739,51 @@ def _inspect_deliverables_summary(project_root: Path) -> dict[str, Any]:
             result["cad_failed"] = True
             result["gate7_hold_reasons"].append(f"CAD manifest invalid JSON: {exc}")
 
-    if isinstance(cad_to_check, dict):
-        if cad_to_check.get("step_roundtrip_passed") is False or cad_to_check.get("dxf_check_passed") is False:
+    if cad_to_check is None:
+        if not result["cad_failed"]:
+            result["cad_manifest_missing"] = True
+            result["gate7_hold_reasons"].append(
+                "CAD manifest missing (expected embedded cad_manifest or docs/deliverables/cad/cad_manifest.json)"
+            )
+    elif isinstance(cad_to_check, dict):
+        if cad_to_check.get("step_roundtrip_passed") is not True or cad_to_check.get("dxf_check_passed") is not True:
             result["cad_failed"] = True
+        if cad_to_check.get("assembly_interference_passed") is False:
+            pairs = cad_to_check.get("interference_pairs") or []
+            pair_labels = ", ".join(
+                f"{p.get('part_a')}×{p.get('part_b')}"
+                for p in pairs[:4]
+                if isinstance(p, dict)
+            )
+            result["cad_failed"] = True
+            result["gate7_hold_reasons"].append(
+                f"CAD assembly interference detected ({len(pairs)} pair(s)"
+                + (f": {pair_labels}" if pair_labels else "")
+                + ")"
+            )
+
+    # Cross-artifact staleness check: docs/gate7_audit.md vs design_package_summary.json
+    gate7_audit_path = project_root / "docs" / "gate7_audit.md"
+    if summary_path.is_file() and gate7_audit_path.is_file():
+        actual_sha = hashlib.sha256(summary_path.read_bytes()).hexdigest()
+        audit_text = gate7_audit_path.read_text(encoding="utf-8", errors="ignore")
+        sha_match = re.search(
+            r"(?:Summary\s+SHA-256|design_package_summary\.json[^0-9a-fA-F]{0,40})\s*[:`=*]*\s*`?([0-9a-fA-F]{12,64})`?",
+            audit_text,
+            re.IGNORECASE,
+        )
+        if sha_match:
+            recorded = sha_match.group(1).lower()
+            if not actual_sha.startswith(recorded):
+                result["gate7_hold_reasons"].append(
+                    f"docs/gate7_audit.md audited stale design_package_summary.json "
+                    f"(recorded {recorded[:12]} != current {actual_sha[:12]}) — re-run Prompt 7.4"
+                )
+        elif summary_path.stat().st_mtime > gate7_audit_path.stat().st_mtime + 2.0:
+            result["gate7_hold_reasons"].append(
+                "docs/gate7_audit.md is older than docs/deliverables/design_package_summary.json "
+                "— re-run Prompt 7.4"
+            )
 
     return result
 
@@ -777,6 +998,20 @@ def collect_status(project_root: Path = PROJECT_ROOT, *, run_smoke: bool = False
                     missing_link_only.append(tpath)
         except Exception:
             lock_data = None
+    if isinstance(lock_data, dict):
+        sc_sha = lock_data.get("scaffold_commit_sha")
+        up_sha = lock_data.get("upstream_commit_sha")
+        if (
+            isinstance(sc_sha, str)
+            and isinstance(up_sha, str)
+            and sc_sha
+            and up_sha
+            and sc_sha != up_sha
+        ):
+            warnings.append(
+                f"scaffold drift: scaffold code pinned at {sc_sha[:7]} while locked materials "
+                f"are at {up_sha[:7]} — review and sync updated scaffold modules from upstream."
+            )
     curve_coverage = _check_locked_material_curve_coverage(root, lock_data, cfg)
     for flag in curve_coverage["flags"]:
         engineering_flags.append(flag)
@@ -807,8 +1042,12 @@ def collect_status(project_root: Path = PROJECT_ROOT, *, run_smoke: bool = False
         if deliverables_dir.is_dir()
         else []
     )
-    screen_gate1_present = (root / "docs" / "stage_outputs" / "feasibility_screen_gate1.md").is_file()
-    screen_gate2_present = (root / "docs" / "stage_outputs" / "feasibility_screen_gate2.md").is_file()
+    screen_gate1_path = root / "docs" / "stage_outputs" / "feasibility_screen_gate1.md"
+    screen_gate2_path = root / "docs" / "stage_outputs" / "feasibility_screen_gate2.md"
+    screen_gate1_status = _inspect_feasibility_screen_report(screen_gate1_path)
+    screen_gate2_status = _inspect_feasibility_screen_report(screen_gate2_path)
+    screen_gate1_present = screen_gate1_status == "pass"
+    screen_gate2_present = screen_gate2_status == "pass"
     open_conflicts, reopened_gates = _scan_open_feasibility_conflicts(root)
     if open_conflicts:
         blockers.append(
@@ -818,7 +1057,9 @@ def collect_status(project_root: Path = PROJECT_ROOT, *, run_smoke: bool = False
 
     outputs = {
         "feasibility_screen_gate1": screen_gate1_present,
+        "feasibility_screen_gate1_status": screen_gate1_status,
         "feasibility_screen_gate2": screen_gate2_present,
+        "feasibility_screen_gate2_status": screen_gate2_status,
         "analytical_screening_results": analytical_path.is_file(),
         "torque_power_speed_analytical": (root / "docs" / "torque_power_speed_analytical.png").is_file(),
         "flux_map_lut": flux_map_path.is_file(),
@@ -933,13 +1174,21 @@ def collect_status(project_root: Path = PROJECT_ROOT, *, run_smoke: bool = False
             gate_hold_reasons[rg].append(
                 f"reopened by open feasibility conflict ({', '.join(open_conflicts)})"
             )
-    if not screen_gate1_present:
+    if screen_gate1_status == "missing":
         gate_hold_reasons[1].append(
             "docs/stage_outputs/feasibility_screen_gate1.md missing — run `python3 scripts/feasibility_screen.py --mode gate1 --write-default`"
         )
-    if not screen_gate2_present:
+    elif screen_gate1_status == "fail":
+        gate_hold_reasons[1].append(
+            "docs/stage_outputs/feasibility_screen_gate1.md reported FAIL — resolve infeasible rows before Gate 1"
+        )
+    if screen_gate2_status == "missing":
         gate_hold_reasons[2].append(
             "docs/stage_outputs/feasibility_screen_gate2.md missing — run `python3 scripts/feasibility_screen.py --mode gate2 --write-default`"
+        )
+    elif screen_gate2_status == "fail":
+        gate_hold_reasons[2].append(
+            "docs/stage_outputs/feasibility_screen_gate2.md reported FAIL — resolve infeasible rows before Gate 2"
         )
     if inbox_pdfs:
         msg = f"{len(inbox_pdfs)} pending PDF(s) in docs/references/inbox/"
@@ -975,7 +1224,7 @@ def collect_status(project_root: Path = PROJECT_ROOT, *, run_smoke: bool = False
         )
     if cfg_early_fw_waiver_missing_baseline:
         gate_hold_reasons[3].append(
-            "early_fw_waiver set in config without matching Baseline waiver in docs/Baseline_Requirements_Master.md"
+            "early_fw_waiver set in config without a filled-in APPROVED Early Field-Weakening Waiver Record in docs/Baseline_Requirements_Master.md"
         )
     if host_env["missing_core_packages"]:
         gate_hold_reasons[4].append(
@@ -1191,8 +1440,8 @@ def format_status(report: dict[str, Any]) -> str:
             + ("" if chk["library_lock_ok"] else " (ERROR)")
         ),
         f"  {_tag(smoke_ok)} FEA toolchain / smoke test  : {smoke_label}",
-        f"  {_tag(out['feasibility_screen_gate1'])} feasibility_screen_gate1.md : {'present' if out['feasibility_screen_gate1'] else 'missing'}",
-        f"  {_tag(out['feasibility_screen_gate2'])} feasibility_screen_gate2.md : {'present' if out['feasibility_screen_gate2'] else 'missing'}",
+        f"  {_tag(out['feasibility_screen_gate1'])} feasibility_screen_gate1.md : {'present' if out.get('feasibility_screen_gate1_status') == 'pass' else ('FAIL' if out.get('feasibility_screen_gate1_status') == 'fail' else 'missing')}",
+        f"  {_tag(out['feasibility_screen_gate2'])} feasibility_screen_gate2.md : {'present' if out.get('feasibility_screen_gate2_status') == 'pass' else ('FAIL' if out.get('feasibility_screen_gate2_status') == 'fail' else 'missing')}",
         f"  {_tag(out['analytical_screening_results'])} docs/analytical_screening_results.md : {'present' if out['analytical_screening_results'] else 'missing'}",
         f"  {_tag(out['flux_map_lut'])} docs/flux_map_lut.csv                : {'present' if out['flux_map_lut'] else 'missing'}",
         f"  {_tag(out['fea_demag_audit_summary'])} docs/fea_demag_audit_summary.md      : {'present' if out['fea_demag_audit_summary'] else 'missing'}",
@@ -1214,6 +1463,15 @@ def format_status(report: dict[str, Any]) -> str:
     if report.get("stage4_smoke_hint"):
         lines.append("")
         lines.append(f"Next action: {report['stage4_smoke_hint']}")
+
+    waiver_accepted = (chk.get("deliverables_summary") or {}).get("waiver_accepted_items") or []
+    if waiver_accepted:
+        lines.append("")
+        lines.append(
+            f"Accepted engineering-assumption waivers ({len(waiver_accepted)}, counted separately from PASS):"
+        )
+        for item in waiver_accepted:
+            lines.append(f"  [WAIVER_ACCEPTED] {item}")
 
     if report.get("engineering_flags"):
         lines.append("")

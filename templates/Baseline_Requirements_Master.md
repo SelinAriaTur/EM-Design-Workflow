@@ -24,6 +24,33 @@
 - **Vehicle Loss Penalty:** Mass-loss equivalence `____` kg/kW (`mass_equivalence_kg_per_kw_loss`)
 - **Inverter Interface:** `V_dc_min` (sag) `____` V | `V_dc_nom` `____` V | `V_dc_regen` `____` V | `V_dc_max` `____` V | `I_max` `____` Arms | `I_cont` `____` Arms | `f_sw` `____` Hz | SVPWM `m_i_max` `____` | UCG Safe-State `____` | ASC Policy `sustained` (`sustained` | `time_limited`, `asc_duration_s` `____` s, `asc_current_limit_arms` `____` Arms) | Base-Speed Control Mode `mtpa` (`mtpa` | `early_fw_waiver`) | Min PDIV `____` V_pk
 
+### Early Field-Weakening Waiver Record (`early_fw_waiver` — fill ONLY if `base_speed_control_mode: "early_fw_waiver"`)
+- **Status:** `NOT_REQUESTED` (`NOT_REQUESTED` | `APPROVED`)
+- **Approver:** `____`
+- **Date (YYYY-MM-DD):** `____`
+- **Rationale:** `____`
+
+### Feasibility Screen Parameters (Raw SI — read by `scripts/feasibility_screen.py`)
+```yaml feasibility-screen
+peak_active_power_w: null
+continuous_active_power_w: null
+peak_regen_power_w: null
+base_speed_rpm: null
+max_operating_speed_rpm: null
+overspeed_factor: null
+v_dc_bus_min_v: null
+v_dc_bus_nominal_v: null
+v_dc_bus_regen_v: null
+v_dc_bus_max_v: null
+i_phase_max_arms: null
+i_phase_cont_arms: null
+f_switching_pwm_hz: null
+inverter_modulation_index_max: null
+min_pwm_to_fund_ratio: null
+power_measurement_plane: shaft
+efficiency_est: 0.96
+```
+
 ---
 
 ## 3. Physical Packaging Envelope

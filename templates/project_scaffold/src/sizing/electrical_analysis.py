@@ -290,6 +290,7 @@ def evaluate_winding_loading(
     max_peak_current_density_a_m2: float | None = None,
     max_aj_product_a2_m3: float | None = None,
     slot_body_width_m: float | None = None,
+    wedge_included_in_gross_area: bool = True,
 ) -> WindingLoadingAudit:
     """Compute net copper fill, J_cu (cont & peak), A_lin, and A*J thermal loading."""
     if num_phases not in (3, 6):
@@ -320,7 +321,7 @@ def evaluate_winding_loading(
     w_body = slot_body_width_m if slot_body_width_m is not None else slot_width_opening_m
     a_liner = slot_perimeter_m * slot_liner_thickness_m
     a_sep = phase_separator_thickness_m * w_body if coils_per_slot_layers == 2 else 0.0
-    a_wedge = wedge_height_m * w_body
+    a_wedge = (wedge_height_m * w_body) if wedge_included_in_gross_area else 0.0
     a_avail = slot_area_gross_m2 - a_liner - a_sep - a_wedge
     if a_avail <= 0.0:
         raise ValueError(

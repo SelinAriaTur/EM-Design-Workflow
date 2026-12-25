@@ -109,7 +109,11 @@
           "description": "Optional maximum hot exterior ambient air temperature in degC surrounding the housing (e.g., 85-105 degC in traction e-axle bays); when omitted/null, LPTN exterior ambient convection falls back to coolant_inlet_temp_c."
         },
         "min_steel_lamination_thickness_m": { "type": "number", "exclusiveMinimum": 0 },
-        "mechanical_airgap_min_m": { "type": "number", "exclusiveMinimum": 0 },
+        "mechanical_airgap_min_m": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "description": "Minimum net radial mechanical clearance in meters between the rotor surface and the nearest stationary stator surface (stator bore iron when stator_bore_sleeve_thickness_m == 0, or the stator bore sleeve face when present; i.e., iron-to-rotor radial gap minus stator_bore_sleeve_thickness_m must be >= mechanical_airgap_min_m)."
+        },
         "non_active_axial_allowance_m": {
           "type": "number",
           "minimum": 0,
@@ -525,7 +529,7 @@
           "type": "number",
           "minimum": 0.0,
           "maximum": 0.005,
-          "description": "Non-magnetic stator-bore oil containment sleeve thickness in meters (0.0 when air gap is unsealed)."
+          "description": "Non-magnetic stator-bore oil containment sleeve thickness in meters (0.0 when air gap is unsealed). Sits inside the iron-to-rotor gap, so the iron-to-rotor radial gap must be >= mechanical_airgap_min_m + stator_bore_sleeve_thickness_m."
         },
         "coolant_flow_rate_m3_s": { "type": ["number", "null"], "exclusiveMinimum": 0 },
         "coolant_specific_heat_j_kgk": { "type": ["number", "null"], "exclusiveMinimum": 0 },

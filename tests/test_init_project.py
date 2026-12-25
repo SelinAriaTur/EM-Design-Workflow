@@ -3184,3 +3184,62 @@ def test_refresh_workflow_force_only_replaces_conflicts(
     capsys.readouterr()
     assert p12.is_file() and "# keep local 1.2" not in p12.read_text(encoding="utf-8")
 
+
+def test_bootstrap_renders_readme_license_hygiene_and_scaffold_commit_sha(tmp_path: Path) -> None:
+    """Group D: Bootstrapped project gets README banner, test_repo_hygiene, optional MIT LICENSE, and scaffold_commit_sha."""
+    target = tmp_path / "hygiene_proj"
+    res = subprocess.run(
+        [
+            sys.executable,
+            str(INIT_SCRIPT),
+            "--target",
+            str(target),
+            "--project-name",
+            "Hygiene_Test_PMSM",
+            "--materials",
+            "vac_vacodur_49",
+            "--license",
+            "MIT",
+            "--allow-dirty",
+        ],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode == 0, res.stderr
+    readme = (target / "README.md").read_text(encoding="utf-8")
+    assert "Hygiene_Test_PMSM" in readme
+    assert "HOLD_OPEN_ISSUES" in readme
+    assert "Third-party documents and data" in readme
+    assert "<PROJECT_NAME>" not in readme and "<UPSTREAM_SHA>" not in readme
+    lic = (target / "LICENSE").read_text(encoding="utf-8")
+    assert "MIT License" in lic and "Hygiene_Test_PMSM" in lic
+    assert (target / "tests" / "test_repo_hygiene.py").is_file()
+
+    lock_before = json.loads((target / "library_lock.json").read_text(encoding="utf-8"))
+    assert lock_before["scaffold_commit_sha"] == lock_before["upstream_commit_sha"]
+
+    # Simulate an older scaffold commit and ensure --update-materials preserves scaffold_commit_sha
+    lock_before["scaffold_commit_sha"] = "0000000oldsha"
+    (target / "library_lock.json").write_text(json.dumps(lock_before, indent=2) + "\n", encoding="utf-8")
+    res_up = subprocess.run(
+        [
+            sys.executable,
+            str(INIT_SCRIPT),
+            "--target",
+            str(target),
+            "--update-materials",
+            "--materials",
+            "vac_vacodur_49",
+            "--allow-dirty",
+        ],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res_up.returncode == 0, res_up.stderr
+    lock_after = json.loads((target / "library_lock.json").read_text(encoding="utf-8"))
+    assert lock_after["scaffold_commit_sha"] == "0000000oldsha"
+
