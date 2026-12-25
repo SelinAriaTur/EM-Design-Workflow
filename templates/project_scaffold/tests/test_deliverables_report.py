@@ -1130,3 +1130,48 @@ def test_bom02_reports_rotor_core_diameters_all_topologies() -> None:
     )
     bom02_ipm = next(i for i in rollup_ipm.items if i.item_id == "BOM-02")
     assert "OD 118.00 / ID 40.00" in bom02_ipm.key_dimensions_mm
+
+
+def test_pdf_table_headers_render_white_text_on_navy_background(tmp_path: Path) -> None:
+    """Table header Paragraphs must emit white text (1 1 1 rg) and body cells black text (0 0 0 rg)."""
+    import base64
+    import zlib
+    from src.postproc.design_report import render_design_report_pdf
+
+    pytest.importorskip("reportlab", reason="reportlab optional extra ('report') required for PDF export")
+    pdf_path = tmp_path / "header_contrast.pdf"
+    res = render_design_report_pdf(_synthetic_package(), pdf_path)
+    assert res == pdf_path and pdf_path.is_file()
+
+    raw = pdf_path.read_bytes()
+    decoded_streams: list[str] = []
+    for match in re.finditer(rb"stream\r?\n(.*?)endstream", raw, re.DOTALL):
+        payload = match.group(1).strip()
+        try:
+            dec = zlib.decompress(base64.a85decode(payload, adobe=True))
+        except Exception:
+            try:
+                dec = zlib.decompress(payload)
+            except zlib.error:
+                dec = payload
+        decoded_streams.append(dec.decode("latin-1", errors="replace"))
+    joined = "\n".join(decoded_streams)
+
+    for hdr_label in ("Metric", "Target / Limit", "Gate Item"):
+        pat = re.compile(
+            r"([0-9.]+ [0-9.]+ [0-9.]+ rg)\s+BT\b[^\n]*?\(" + re.escape(hdr_label) + r"\)\s+Tj"
+        )
+        m = pat.search(joined)
+        assert m is not None, f"Header cell {hdr_label!r} not found in decoded PDF stream"
+        assert m.group(1) == "1 1 1 rg", (
+            f"Header cell {hdr_label!r} rendered with {m.group(1)!r} instead of white '1 1 1 rg'"
+        )
+
+    body_pat = re.compile(
+        r"([0-9.]+ [0-9.]+ [0-9.]+ rg)\s+BT\b[^\n]*?\(Peak / Cont\. Power\)\s+Tj"
+    )
+    m_body = body_pat.search(joined)
+    assert m_body is not None, "Body cell 'Peak / Cont. Power' not found in decoded PDF stream"
+    assert m_body.group(1) == "0 0 0 rg", (
+        f"Body cell rendered with {m_body.group(1)!r} instead of black '0 0 0 rg'"
+    )
