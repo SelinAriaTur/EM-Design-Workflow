@@ -865,3 +865,80 @@ def test_t3_hub_web_cad_volume_matches_analytic_across_achievable_fractions() ->
     with _gmsh_session("web_invalid"):
         with pytest.raises(ValueError, match="exceeds the maximum achievable"):
             _build_hub_web_solids(g_mut)
+
+
+def test_twin_hub_web_validation_volume_and_bom() -> None:
+    """DEC-075: Twin spaced hub webs validate spacing invariants, double volume, and update BOM-02."""
+    from src.postproc.bom_and_mass import build_bom_and_mass_rollup
+
+    cfg = load_design_requirements(SCAFFOLD_ROOT / "config" / "design_requirements.example.json")
+    base = dict(
+        cfg=cfg,
+        pole_pairs=3,
+        num_slots=36,
+        stator_outer_diameter_m=0.186,
+        stator_inner_diameter_m=0.1088,
+        rotor_outer_diameter_m=0.106,
+        rotor_inner_diameter_m=0.072,
+        active_stack_length_m=0.15,
+        slot_opening_m=0.0024,
+        tooth_tip_height_m=0.0012,
+        slot_body_height_m=0.0218,
+        tooth_width_m=0.0052,
+        magnet_thickness_m=0.009,
+        sleeve_thickness_m=0.002,
+        shaft_outer_diameter_m=0.048,
+        rotor_shaft_interface_type="hub_web",
+        hub_web_axial_thickness_m=0.014,
+        hub_web_lighten_fraction=0.10,
+    )
+    g_one = build_cad_geometry_from_config(**base, hub_web_count=1)
+    g_two = build_cad_geometry_from_config(**base, hub_web_count=2, hub_web_axial_spacing_m=0.080)
+    assert g_one.hub_web_z_centers_m == (0.0,)
+    assert g_two.hub_web_z_centers_m == (-0.040, 0.040)
+
+    v_one = compute_geometry_volumes_m3(g_one)["rotor_hub_web"]
+    v_two = compute_geometry_volumes_m3(g_two)["rotor_hub_web"]
+    assert v_two == pytest.approx(2.0 * v_one, rel=1e-12)
+
+    b_one = build_bom_and_mass_rollup(cfg=cfg, geom=g_one, k_cu_net=0.55, peak_torque_nm=300.0, weighted_loss_kw=2.0)
+    b_two = build_bom_and_mass_rollup(cfg=cfg, geom=g_two, k_cu_net=0.55, peak_torque_nm=300.0, weighted_loss_kw=2.0)
+    rc_one = next(it for it in b_one.items if it.item_id == "BOM-02")
+    rc_two = next(it for it in b_two.items if it.item_id == "BOM-02")
+    assert rc_two.mass_nom_kg > rc_one.mass_nom_kg
+    assert "2x hub webs" in rc_two.notes
+    assert "spacing=80.0 mm" in rc_two.notes
+
+    # 4 equally spaced webs (2 at ends, 2 equally spaced inner)
+    g_four = build_cad_geometry_from_config(**base, hub_web_count=4, hub_web_axial_spacing_m=0.120)
+    assert len(g_four.hub_web_z_centers_m) == 4
+    assert g_four.hub_web_z_centers_m == pytest.approx((-0.060, -0.020, 0.020, 0.060), abs=1e-9)
+    assert compute_geometry_volumes_m3(g_four)["rotor_hub_web"] == pytest.approx(4.0 * v_one, rel=1e-12)
+    b_four = build_bom_and_mass_rollup(cfg=cfg, geom=g_four, k_cu_net=0.55, peak_torque_nm=300.0, weighted_loss_kw=2.0)
+    rc_four = next(it for it in b_four.items if it.item_id == "BOM-02")
+    assert "4x hub webs" in rc_four.notes
+
+    # Validation rejections
+    with pytest.raises(ValueError, match="hub_web_axial_spacing_m"):
+        build_cad_geometry_from_config(**base, hub_web_count=2, hub_web_axial_spacing_m=None)
+    with pytest.raises(ValueError, match="Overlapping hub webs"):
+        build_cad_geometry_from_config(**base, hub_web_count=2, hub_web_axial_spacing_m=0.010)
+    with pytest.raises(ValueError, match="Overlapping hub webs"):
+        build_cad_geometry_from_config(**base, hub_web_count=4, hub_web_axial_spacing_m=0.030)
+    with pytest.raises(ValueError, match="extend beyond active_stack_length_m"):
+        build_cad_geometry_from_config(**base, hub_web_count=2, hub_web_axial_spacing_m=0.145)
+    with pytest.raises(ValueError, match="only valid when hub_web_count >= 2"):
+        build_cad_geometry_from_config(**base, hub_web_count=1, hub_web_axial_spacing_m=0.080)
+
+    # Optional OCC solid volume parity for twin webs when gmsh is installed
+    try:
+        import gmsh  # type: ignore[import-untyped]
+        from src.cad.step_exporter import _build_hub_web_solids, _gmsh_session
+    except ImportError:
+        return
+    with _gmsh_session("twin_web"):
+        solids = _build_hub_web_solids(g_two)
+        gmsh.model.occ.synchronize()
+        cad_web = sum(float(gmsh.model.occ.getMass(3, tag)) for _, tag in solids) * 1e-9
+    assert len(solids) == 2
+    assert cad_web == pytest.approx(v_two, rel=0.005)

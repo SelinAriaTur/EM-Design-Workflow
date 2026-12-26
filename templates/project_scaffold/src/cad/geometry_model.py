@@ -174,6 +174,8 @@ class RadialMotorCadGeometry(StrictCadModel):
     rotor_shaft_interface_type: Literal["direct_shrink_fit", "hub_web"] = "direct_shrink_fit"
     hub_web_axial_thickness_m: Optional[float] = Field(default=None, gt=0.0)
     hub_web_lighten_fraction: float = Field(default=0.0, ge=0.0, lt=0.85)
+    hub_web_count: int = Field(default=1, ge=1)
+    hub_web_axial_spacing_m: Optional[float] = Field(default=None, gt=0.0)
     bearing_journal_diameter_m: Optional[float] = Field(default=None, gt=0.0)
     bearing_span_m: Optional[float] = Field(default=None, gt=0.0)
     keyway_width_m: float = Field(default=0.0, ge=0.0)
@@ -218,6 +220,24 @@ class RadialMotorCadGeometry(StrictCadModel):
             self.flux_direction == "radial_inner_rotor"
             and self.rotor_inner_diameter_m > self.shaft_outer_diameter_m + 1e-4
         )
+
+    @property
+    def hub_web_z_centers_m(self) -> tuple[float, ...]:
+        """Axial center coordinates (m) of equally spaced rotor hub webs relative to stack center."""
+        if not self.has_hub_web or self.hub_web_axial_thickness_m is None:
+            return ()
+        if self.hub_web_count == 1:
+            return (0.0,)
+        s = float(self.hub_web_axial_spacing_m) if self.hub_web_axial_spacing_m is not None else 0.0
+        pitch = s / (self.hub_web_count - 1)
+        return tuple(-0.5 * s + i * pitch for i in range(self.hub_web_count))
+
+    @property
+    def hub_web_total_axial_thickness_m(self) -> float:
+        """Combined axial thickness (m) of all rotor hub webs."""
+        if not self.has_hub_web or self.hub_web_axial_thickness_m is None:
+            return 0.0
+        return float(self.hub_web_count) * float(self.hub_web_axial_thickness_m)
 
     @property
     def rotor_core_outer_diameter_m(self) -> float:
@@ -280,7 +300,42 @@ class RadialMotorCadGeometry(StrictCadModel):
                         f"hub_web_axial_thickness_m ({self.hub_web_axial_thickness_m:.5f} m) must be "
                         f"<= active_stack_length_m ({self.active_stack_length_m:.5f} m)."
                     )
+            if self.hub_web_count >= 2:
+                if not self.has_hub_web:
+                    raise ValueError(
+                        f"hub_web_count={self.hub_web_count} requires a radial gap between "
+                        "shaft_outer_diameter_m and rotor_inner_diameter_m with "
+                        "rotor_shaft_interface_type='hub_web'."
+                    )
+                if self.hub_web_axial_thickness_m is None or self.hub_web_axial_spacing_m is None:
+                    raise ValueError(
+                        f"hub_web_count={self.hub_web_count} requires both hub_web_axial_thickness_m "
+                        "and hub_web_axial_spacing_m."
+                    )
+                pitch = self.hub_web_axial_spacing_m / (self.hub_web_count - 1)
+                if pitch < self.hub_web_axial_thickness_m + 1e-4:
+                    raise ValueError(
+                        f"Overlapping hub webs: adjacent center pitch "
+                        f"({pitch:.5f} m across {self.hub_web_count} webs) must be >= "
+                        f"hub_web_axial_thickness_m + 0.1 mm ({self.hub_web_axial_thickness_m + 1e-4:.5f} m)."
+                    )
+                if self.hub_web_axial_spacing_m + self.hub_web_axial_thickness_m > self.active_stack_length_m + 1e-9:
+                    raise ValueError(
+                        f"Multi hub webs extend beyond active_stack_length_m: spacing + thickness "
+                        f"({self.hub_web_axial_spacing_m + self.hub_web_axial_thickness_m:.5f} m) > "
+                        f"active_stack_length_m ({self.active_stack_length_m:.5f} m)."
+                    )
+            elif self.hub_web_axial_spacing_m is not None:
+                raise ValueError(
+                    "hub_web_axial_spacing_m is only valid when hub_web_count >= 2."
+                )
         else:
+            if self.hub_web_count >= 2:
+                raise ValueError(
+                    f"hub_web_count={self.hub_web_count} is only valid for radial_inner_rotor hub_web topologies."
+                )
+            if self.hub_web_axial_spacing_m is not None:
+                raise ValueError("hub_web_axial_spacing_m is only valid when hub_web_count >= 2.")
             if not (
                 self.shaft_outer_diameter_m
                 <= self.stator_inner_diameter_m
@@ -884,7 +939,7 @@ def compute_geometry_volumes_m3(
         rotor_hub_web_vol = (
             math.pi
             * (r_ri**2 - r_sh_out**2)
-            * float(geom.hub_web_axial_thickness_m)
+            * geom.hub_web_total_axial_thickness_m
             * (1.0 - achieved_lighten_frac)
         )
     else:
@@ -1053,6 +1108,8 @@ def build_cad_geometry_from_config(
     rotor_shaft_interface_type: Literal["direct_shrink_fit", "hub_web"] = "direct_shrink_fit",
     hub_web_axial_thickness_m: float | None = None,
     hub_web_lighten_fraction: float = 0.0,
+    hub_web_count: int = 1,
+    hub_web_axial_spacing_m: float | None = None,
     bearing_journal_diameter_m: float | None = None,
     bearing_span_m: float | None = None,
     tolerances: ManufacturingTolerances | None = None,
@@ -1175,6 +1232,8 @@ def build_cad_geometry_from_config(
         rotor_shaft_interface_type=rotor_shaft_interface_type,
         hub_web_axial_thickness_m=hub_web_axial_thickness_m,
         hub_web_lighten_fraction=hub_web_lighten_fraction,
+        hub_web_count=hub_web_count,
+        hub_web_axial_spacing_m=hub_web_axial_spacing_m,
         bearing_journal_diameter_m=bearing_journal_diameter_m,
         bearing_span_m=bearing_span_m,
         tolerances=tolerances or ManufacturingTolerances(),
