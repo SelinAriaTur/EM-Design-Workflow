@@ -439,6 +439,7 @@ def test_walk_all_22_prompts_exactly_once_in_order(
                 "cad_manifest": {
                     "step_roundtrip_passed": True,
                     "dxf_check_passed": True,
+                    "assembly_interference_passed": True,
                 },
             }
         ),
@@ -453,7 +454,12 @@ def test_walk_all_22_prompts_exactly_once_in_order(
 
     # 7.4
     _step()
-    (proj / "docs" / "gate7_audit.md").write_text("# Final Audit\n", encoding="utf-8")
+    import hashlib
+
+    summary_sha = hashlib.sha256((deliv / "design_package_summary.json").read_bytes()).hexdigest()
+    (proj / "docs" / "gate7_audit.md").write_text(
+        f"# Final Audit\nSummary SHA-256: `{summary_sha}`\n", encoding="utf-8"
+    )
 
     final_rep = st.collect_status(proj)
     assert final_rep["next_prompt_id"] is None
@@ -864,7 +870,13 @@ def test_deliverables_summary_cad_manifest_and_envelope_plot_checks(
     cad_dir = deliv / "cad"
     cad_dir.mkdir(parents=True, exist_ok=True)
     (cad_dir / "cad_manifest.json").write_text(
-        json.dumps({"step_roundtrip_passed": True, "dxf_check_passed": True}),
+        json.dumps(
+            {
+                "step_roundtrip_passed": True,
+                "dxf_check_passed": True,
+                "assembly_interference_passed": True,
+            }
+        ),
         encoding="utf-8",
     )
     rep_pass = st.collect_status(proj)
@@ -1018,7 +1030,11 @@ def test_s5_status_waiver_accepted_validation(tmp_path: Path) -> None:
                         "waiver": valid_w,
                     }
                 ],
-                "cad_manifest": {"step_roundtrip_passed": True, "dxf_check_passed": True},
+                "cad_manifest": {
+                    "step_roundtrip_passed": True,
+                    "dxf_check_passed": True,
+                    "assembly_interference_passed": True,
+                },
             }
         ),
         encoding="utf-8",
@@ -1040,7 +1056,11 @@ def test_s5_status_waiver_accepted_validation(tmp_path: Path) -> None:
                         "waiver": valid_w,
                     }
                 ],
-                "cad_manifest": {"step_roundtrip_passed": True, "dxf_check_passed": True},
+                "cad_manifest": {
+                    "step_roundtrip_passed": True,
+                    "dxf_check_passed": True,
+                    "assembly_interference_passed": True,
+                },
             }
         ),
         encoding="utf-8",
@@ -1151,3 +1171,71 @@ def test_status_detects_cad_clash_wc_mass_flag_stale_audit_and_scaffold_drift(tm
         "stale design_package_summary.json" in r
         for r in rep2["checks"]["deliverables_summary"]["gate7_hold_reasons"]
     )
+
+
+def test_t4_gate7_holds_on_missing_or_null_clash_and_missing_audit_hash(tmp_path: Path) -> None:
+    """T4: status.py fails closed when assembly_interference_passed is missing/null or gate7_audit.md lacks a hash."""
+    import hashlib
+
+    proj = _seed_project(tmp_path, "t4_fail_closed")
+    deliv = proj / "docs" / "deliverables"
+    deliv.mkdir(parents=True, exist_ok=True)
+    summary_path = deliv / "design_package_summary.json"
+    audit_path = proj / "docs" / "gate7_audit.md"
+
+    # 1. assembly_interference_passed omitted -> holds Gate 7
+    summary_path.write_text(
+        json.dumps(
+            {
+                "gate7_checklist": [{"gate_item": "CAD", "status": "PASS"}],
+                "cad_manifest": {"step_roundtrip_passed": True, "dxf_check_passed": True},
+            }
+        ),
+        encoding="utf-8",
+    )
+    res_omitted = st._inspect_deliverables_summary(proj)
+    assert res_omitted["cad_failed"] is True
+    assert any("assembly_interference_passed is missing or null" in r for r in res_omitted["gate7_hold_reasons"])
+
+    # 2. assembly_interference_passed null -> holds Gate 7
+    summary_path.write_text(
+        json.dumps(
+            {
+                "gate7_checklist": [{"gate_item": "CAD", "status": "PASS"}],
+                "cad_manifest": {
+                    "step_roundtrip_passed": True,
+                    "dxf_check_passed": True,
+                    "assembly_interference_passed": None,
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    res_null = st._inspect_deliverables_summary(proj)
+    assert res_null["cad_failed"] is True
+    assert any("assembly_interference_passed is missing or null" in r for r in res_null["gate7_hold_reasons"])
+
+    # 3. gate7_audit.md newer than summary but missing Summary SHA-256 -> holds Gate 7
+    summary_path.write_text(
+        json.dumps(
+            {
+                "gate7_checklist": [{"gate_item": "CAD", "status": "PASS"}],
+                "cad_manifest": {
+                    "step_roundtrip_passed": True,
+                    "dxf_check_passed": True,
+                    "assembly_interference_passed": True,
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    audit_path.write_text("# Gate 7 Audit\nLooks good, no hash recorded.\n", encoding="utf-8")
+    res_no_hash = st._inspect_deliverables_summary(proj)
+    assert any("missing a Summary SHA-256 hash" in r for r in res_no_hash["gate7_hold_reasons"])
+
+    # 4. Matching Summary SHA-256 + assembly_interference_passed=True clears all holds
+    actual_sha = hashlib.sha256(summary_path.read_bytes()).hexdigest()
+    audit_path.write_text(f"# Gate 7 Audit\nSummary SHA-256: `{actual_sha}`\n", encoding="utf-8")
+    res_ok = st._inspect_deliverables_summary(proj)
+    assert res_ok["cad_failed"] is False
+    assert res_ok["gate7_hold_reasons"] == []

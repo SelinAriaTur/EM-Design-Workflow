@@ -964,6 +964,28 @@ def _warn_if_personal_git_email(cwd: Path) -> None:
         )
 
 
+def _resolve_license_holder(
+    license_holder: str | None,
+    project_name: str,
+    cwd: Path | None = None,
+) -> str:
+    if license_holder is not None and license_holder.strip():
+        return license_holder.strip()
+    try:
+        res = subprocess.run(
+            ["git", "config", "--get", "user.name"],
+            cwd=cwd or REPO_ROOT,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if res.returncode == 0 and res.stdout.strip():
+            return res.stdout.strip()
+    except OSError:
+        pass
+    return project_name
+
+
 def _render_mit_license(holder: str) -> str:
     year = datetime.now(timezone.utc).year
     return (
@@ -1029,6 +1051,7 @@ def bootstrap_project(
     dry_run: bool = False,
     create_venv: bool = False,
     license_type: str = "none",
+    license_holder: str | None = None,
 ) -> dict[str, Any]:
     """Create a downstream design project directory with pinned material snapshots."""
     _validate_target_path(target, force=force)
@@ -1110,7 +1133,8 @@ def bootstrap_project(
             )
             readme_path.write_text(readme_text, encoding="utf-8")
         if license_type == "MIT":
-            (staging / "LICENSE").write_text(_render_mit_license(project_name), encoding="utf-8")
+            holder = _resolve_license_holder(license_holder, project_name)
+            (staging / "LICENSE").write_text(_render_mit_license(holder), encoding="utf-8")
 
         # Copy playbook, split prompts, catalog summary, and Antigravity workspace skills
         _write_project_workflow_bundle(staging, materials_by_id, standards_by_id, commit_sha)
@@ -1627,6 +1651,12 @@ def main(argv: list[str] | None = None) -> int:
         default="none",
         help="Optional starter LICENSE file to write at bootstrap (default: none).",
     )
+    parser.add_argument(
+        "--license-holder",
+        type=str,
+        default=None,
+        help="Copyright holder name for --license MIT (defaults to git config user.name, falling back to project name if unset).",
+    )
     parser.add_argument("--init-git", action="store_true", help="Initialize a fresh Git repository with a Day-1 commit.")
     parser.add_argument(
         "--force",
@@ -1648,6 +1678,11 @@ def main(argv: list[str] | None = None) -> int:
         _list_catalog(materials_by_id, standards_by_id)
         return 0
 
+    if args.license_holder is not None:
+        if args.update_materials:
+            parser.error("--license-holder cannot be combined with --update-materials.")
+        if args.license != "MIT":
+            parser.error("--license-holder requires --license MIT.")
     if args.no_prune and not args.update_materials:
         parser.error("--no-prune can only be used with --update-materials.")
     if args.clear and not args.update_materials:
@@ -1726,6 +1761,7 @@ def main(argv: list[str] | None = None) -> int:
             dry_run=args.dry_run,
             create_venv=args.create_venv,
             license_type=args.license,
+            license_holder=args.license_holder,
         )
     except Exception as exc:
         print(f"Error: {exc}", file=sys.stderr)

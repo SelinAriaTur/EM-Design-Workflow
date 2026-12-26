@@ -656,7 +656,7 @@ def test_floating_rotor_rejected_and_hub_web_connected_in_step(tmp_path: Path) -
         shaft_outer_diameter_m=0.048,
         rotor_shaft_interface_type="hub_web",
         hub_web_axial_thickness_m=0.014,
-        hub_web_lighten_fraction=0.20,
+        hub_web_lighten_fraction=0.15,
         bearing_journal_diameter_m=0.035,
         bearing_span_m=0.20,
     )
@@ -675,7 +675,7 @@ def test_floating_rotor_rejected_and_hub_web_connected_in_step(tmp_path: Path) -
     assert manifest.assembly_interference_passed is True
     assert manifest.interference_pairs == ()
     expected_rc = vols["rotor_core"] + vols["rotor_hub_web"]
-    assert abs(manifest.cad_volumes_m3["rotor_core"] - expected_rc) / expected_rc < 0.03
+    assert abs(manifest.cad_volumes_m3["rotor_core"] - expected_rc) / expected_rc < 0.01
     assert abs(manifest.cad_volumes_m3["rotor_shaft"] - vols["shaft"]) / vols["shaft"] < 0.01
 
 
@@ -731,3 +731,137 @@ def test_step_interference_checker_catches_overlap(tmp_path: Path) -> None:
     assert res.passed is False
     assert len(res.interferences) == 1
     assert res.interferences[0].overlap_volume_cm3 == pytest.approx(4.0, rel=1e-3)  # 10x20x20 mm^3 = 4 cm^3
+
+
+def test_t3_hub_web_lighten_fraction_shared_and_rejects_unachievable() -> None:
+    """T3: Shared helper enforces radial + spoke limits and rejects unachievable fractions."""
+    from src.cad.geometry_model import compute_hub_web_max_lighten_fraction, resolve_hub_web_lighten_geometry
+
+    max_frac, r_max = compute_hub_web_max_lighten_fraction(0.048, 0.072)
+    assert r_max == pytest.approx(0.0045, rel=1e-9)
+    assert max_frac == pytest.approx(0.16875, rel=1e-6)
+
+    # Wide annulus where circumferential spoke spacing binds tighter than radial rim
+    r_in_w, r_out_w = 0.010, 0.050
+    r_radial_w = 0.5 * (r_out_w - r_in_w) - 0.0015
+    r_circ_w = 0.5 * (r_in_w + r_out_w) * math.sin(math.pi / 6) - 0.00075
+    assert r_circ_w < r_radial_w
+    _, r_max_w = compute_hub_web_max_lighten_fraction(0.020, 0.100)
+    assert r_max_w == pytest.approx(r_circ_w, rel=1e-9)
+
+    cfg = load_design_requirements(SCAFFOLD_ROOT / "config" / "design_requirements.example.json")
+    for bad_frac in (0.20, 0.80):
+        with pytest.raises(ValueError, match="exceeds the maximum achievable"):
+            build_cad_geometry_from_config(
+                cfg=cfg,
+                pole_pairs=3,
+                num_slots=36,
+                stator_outer_diameter_m=0.186,
+                stator_inner_diameter_m=0.1088,
+                rotor_outer_diameter_m=0.106,
+                rotor_inner_diameter_m=0.072,
+                active_stack_length_m=0.15,
+                slot_opening_m=0.0024,
+                tooth_tip_height_m=0.0012,
+                slot_body_height_m=0.0218,
+                tooth_width_m=0.0052,
+                magnet_thickness_m=0.009,
+                sleeve_thickness_m=0.002,
+                shaft_outer_diameter_m=0.048,
+                rotor_shaft_interface_type="hub_web",
+                hub_web_axial_thickness_m=0.014,
+                hub_web_lighten_fraction=bad_frac,
+            )
+
+    # Tiny positive fraction yielding r_hole < 0.25 mm must raise
+    with pytest.raises(ValueError, match="below|minimum"):
+        resolve_hub_web_lighten_geometry(0.048, 0.072, 1e-5)
+
+    # Mutating an existing geometry past limit must raise in compute_geometry_volumes_m3
+    g_ok = build_cad_geometry_from_config(
+        cfg=cfg,
+        pole_pairs=3,
+        num_slots=36,
+        stator_outer_diameter_m=0.186,
+        stator_inner_diameter_m=0.1088,
+        rotor_outer_diameter_m=0.106,
+        rotor_inner_diameter_m=0.072,
+        active_stack_length_m=0.15,
+        slot_opening_m=0.0024,
+        tooth_tip_height_m=0.0012,
+        slot_body_height_m=0.0218,
+        tooth_width_m=0.0052,
+        magnet_thickness_m=0.009,
+        sleeve_thickness_m=0.002,
+        shaft_outer_diameter_m=0.048,
+        rotor_shaft_interface_type="hub_web",
+        hub_web_axial_thickness_m=0.014,
+        hub_web_lighten_fraction=0.15,
+    )
+    g_mut = g_ok.model_copy(update={"hub_web_lighten_fraction": 0.50})
+    with pytest.raises(ValueError, match="exceeds the maximum achievable"):
+        compute_geometry_volumes_m3(g_mut)
+
+    # Lightening without a hub web must raise
+    with pytest.raises(ValueError, match="requires an inner-rotor hub web"):
+        build_cad_geometry_from_config(
+            cfg=cfg,
+            pole_pairs=3,
+            num_slots=36,
+            stator_outer_diameter_m=0.186,
+            stator_inner_diameter_m=0.1088,
+            rotor_outer_diameter_m=0.106,
+            rotor_inner_diameter_m=0.048,
+            active_stack_length_m=0.15,
+            slot_opening_m=0.0024,
+            tooth_tip_height_m=0.0012,
+            slot_body_height_m=0.0218,
+            tooth_width_m=0.0052,
+            magnet_thickness_m=0.009,
+            sleeve_thickness_m=0.002,
+            shaft_outer_diameter_m=0.048,
+            hub_web_lighten_fraction=0.10,
+        )
+
+
+def test_t3_hub_web_cad_volume_matches_analytic_across_achievable_fractions() -> None:
+    """T3: CAD web volume matches analytic volume across distinct achievable lightening fractions."""
+    gmsh = pytest.importorskip("gmsh", reason="gmsh optional extra required for OCC web volume test")
+    from src.cad.step_exporter import _build_hub_web_solids, _gmsh_session
+
+    cfg = load_design_requirements(SCAFFOLD_ROOT / "config" / "design_requirements.example.json")
+    web_vols: dict[float, float] = {}
+    for frac in (0.05, 0.15):
+        g_web = build_cad_geometry_from_config(
+            cfg=cfg,
+            pole_pairs=3,
+            num_slots=36,
+            stator_outer_diameter_m=0.186,
+            stator_inner_diameter_m=0.1088,
+            rotor_outer_diameter_m=0.106,
+            rotor_inner_diameter_m=0.072,
+            active_stack_length_m=0.15,
+            slot_opening_m=0.0024,
+            tooth_tip_height_m=0.0012,
+            slot_body_height_m=0.0218,
+            tooth_width_m=0.0052,
+            magnet_thickness_m=0.009,
+            sleeve_thickness_m=0.002,
+            shaft_outer_diameter_m=0.048,
+            rotor_shaft_interface_type="hub_web",
+            hub_web_axial_thickness_m=0.014,
+            hub_web_lighten_fraction=frac,
+        )
+        ana_web = compute_geometry_volumes_m3(g_web)["rotor_hub_web"]
+        with _gmsh_session(f"web_{int(frac * 100)}"):
+            solids = _build_hub_web_solids(g_web)
+            gmsh.model.occ.synchronize()
+            cad_web = sum(float(gmsh.model.occ.getMass(3, tag)) for _, tag in solids) * 1e-9
+        assert cad_web == pytest.approx(ana_web, rel=0.005)
+        web_vols[frac] = cad_web
+    assert web_vols[0.15] < web_vols[0.05]
+
+    g_mut = g_web.model_copy(update={"hub_web_lighten_fraction": 0.50})
+    with _gmsh_session("web_invalid"):
+        with pytest.raises(ValueError, match="exceeds the maximum achievable"):
+            _build_hub_web_solids(g_mut)

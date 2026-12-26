@@ -542,3 +542,268 @@ def test_s2_mass_front_accounts_for_bore_sleeve_thickness() -> None:
     ]
     assert valid_pairs
     assert any(m8 > m0 for m0, m8 in valid_pairs)
+
+
+def test_t1_shipped_baseline_template_raises_all_seven_required_fields() -> None:
+    """T1: The untouched shipped Baseline_Requirements_Master.md must fail naming all 7 required fields."""
+    shipped = SCAFFOLD_ROOT.parent / "Baseline_Requirements_Master.md"
+    if not shipped.is_file():
+        pytest.skip("Upstream templates/Baseline_Requirements_Master.md not present in downstream project.")
+    with pytest.raises(ValueError) as exc_info:
+        parse_baseline_for_screen(shipped)
+    msg = str(exc_info.value)
+    for key in (
+        "continuous_active_power_w",
+        "peak_active_power_w",
+        "base_speed_rpm",
+        "max_operating_speed_rpm",
+        "v_dc_bus_min_v",
+        "i_phase_max_arms",
+        "i_phase_cont_arms",
+    ):
+        assert key in msg, f"Expected missing key {key!r} in error: {msg}"
+
+
+def test_t1_null_each_fenced_key_never_bleeds_from_neighbor(tmp_path: Path) -> None:
+    """T1: Nulling any single key in a filled fenced block must raise or record its default, never a neighbor's value."""
+    import yaml
+
+    filled: dict[str, object] = {
+        "peak_active_power_w": 220000.0,
+        "continuous_active_power_w": 110000.0,
+        "peak_regen_power_w": 175000.0,
+        "base_speed_rpm": 6500.0,
+        "max_operating_speed_rpm": 16500.0,
+        "overspeed_factor": 1.25,
+        "v_dc_bus_min_v": 520.0,
+        "v_dc_bus_nominal_v": 710.0,
+        "v_dc_bus_regen_v": 740.0,
+        "v_dc_bus_max_v": 860.0,
+        "i_phase_max_arms": 430.0,
+        "i_phase_cont_arms": 240.0,
+        "f_switching_pwm_hz": 24000.0,
+        "inverter_modulation_index_max": 0.91,
+        "min_pwm_to_fund_ratio": 15.0,
+        "power_measurement_plane": "dc_bus",
+        "efficiency_est": 0.94,
+    }
+    required_keys = {
+        "continuous_active_power_w",
+        "peak_active_power_w",
+        "base_speed_rpm",
+        "max_operating_speed_rpm",
+        "v_dc_bus_min_v",
+        "i_phase_max_arms",
+        "i_phase_cont_arms",
+    }
+    expected_defaults: dict[str, object] = {
+        "peak_regen_power_w": 220000.0,
+        "overspeed_factor": 1.2,
+        "v_dc_bus_nominal_v": 520.0,
+        "v_dc_bus_max_v": 710.0,
+        "v_dc_bus_regen_v": 710.0,
+        "f_switching_pwm_hz": 20000.0,
+        "inverter_modulation_index_max": 0.95,
+        "min_pwm_to_fund_ratio": 12.0,
+        "power_measurement_plane": "shaft",
+        "efficiency_est": 0.96,
+    }
+    unfilled_prose = (
+        "# Baseline\n"
+        "- **Speed Envelope:** Base speed `____` RPM | Max operating speed `____` RPM | Overspeed factor `____`\n"
+        "- **Power & Thermal Targets:** Continuous `____` kW | Peak drive `____` kW | Peak regen `____` kW | "
+        "Power measurement plane `____` | `efficiency_est` `____`\n"
+        "- **Inverter Interface:** `V_dc_min` (sag) `____` V | `V_dc_nom` `____` V | `V_dc_regen` `____` V | "
+        "`V_dc_max` `____` V | `I_max` `____` Arms | `I_cont` `____` Arms | `f_sw` `____` Hz | "
+        "SVPWM `m_i_max` `____` | `min_pwm_to_fund_ratio` `____`\n"
+    )
+
+    for key in filled:
+        mutated = dict(filled)
+        mutated[key] = None
+        md_path = tmp_path / f"null_{key}.md"
+        md_path.write_text(
+            f"{unfilled_prose}\n```yaml feasibility-screen\n{yaml.safe_dump(mutated, sort_keys=False)}```\n",
+            encoding="utf-8",
+        )
+        if key in required_keys:
+            with pytest.raises(ValueError) as exc_info:
+                parse_baseline_for_screen(md_path)
+            assert key in str(exc_info.value), f"Nulling {key} did not name it in error: {exc_info.value}"
+        else:
+            spec = parse_baseline_for_screen(md_path)
+            assert any(d.startswith(f"{key}=") for d in spec.defaults_used), (
+                f"Nulling {key} did not record default in {spec.defaults_used}"
+            )
+            assert getattr(spec, key) == expected_defaults[key], (
+                f"Nulling {key} got {getattr(spec, key)!r}, expected default {expected_defaults[key]!r}"
+            )
+
+
+def test_t1_prose_field_isolation_and_null_block_uses_own_prose(tmp_path: Path) -> None:
+    """T1: `____` never bleeds across fields; a null fenced key still reads its own prose entry."""
+    b_bleed = tmp_path / "bleed.md"
+    b_bleed.write_text(
+        "- **Inverter:** `V_dc_min` `____` V | `V_dc_nom` `750` V | `I_max` `400` Arms | `I_cont` `____` Arms\n"
+        "- **Speed:** Base speed `6000` RPM | Max operating speed `15000` RPM\n"
+        "- **Power:** Continuous `100` kW | Peak drive `200` kW\n"
+        "f_sw `20000` Hz\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError) as exc_info:
+        parse_baseline_for_screen(b_bleed)
+    msg = str(exc_info.value)
+    assert "v_dc_bus_min_v" in msg
+    assert "i_phase_cont_arms" in msg
+
+    b_own = tmp_path / "own_prose.md"
+    b_own.write_text(
+        "- **Inverter:** `V_dc_min` (sag) `580` V | `V_dc_nom` `720` V\n"
+        "```yaml feasibility-screen\n"
+        "peak_active_power_w: 220000\n"
+        "continuous_active_power_w: 110000\n"
+        "base_speed_rpm: 6500\n"
+        "max_operating_speed_rpm: 16000\n"
+        "v_dc_bus_min_v: null\n"
+        "v_dc_bus_nominal_v: 750\n"
+        "v_dc_bus_max_v: 880\n"
+        "i_phase_max_arms: 450\n"
+        "i_phase_cont_arms: 250\n"
+        "```\n",
+        encoding="utf-8",
+    )
+    spec = parse_baseline_for_screen(b_own)
+    assert spec.v_dc_bus_min_v == pytest.approx(580.0)
+    assert spec.v_dc_bus_nominal_v == pytest.approx(750.0)
+
+
+@pytest.mark.parametrize(
+    ("overrides", "expected_substr"),
+    [
+        ({"base_speed_rpm": 18000.0, "max_operating_speed_rpm": 12000.0}, "base_speed_rpm"),
+        ({"v_dc_bus_min_v": 800.0, "v_dc_bus_nominal_v": 700.0}, "v_dc_bus_min_v"),
+        ({"v_dc_bus_nominal_v": 950.0, "v_dc_bus_max_v": 850.0}, "v_dc_bus_nominal_v"),
+        ({"i_phase_cont_arms": 500.0, "i_phase_max_arms": 400.0}, "i_phase_cont_arms"),
+        ({"continuous_active_power_w": 250000.0, "peak_active_power_w": 200000.0}, "continuous_active_power_w"),
+        ({"overspeed_factor": 0.9}, "overspeed_factor"),
+    ],
+)
+def test_t1_rejects_implausible_screen_inputs(
+    tmp_path: Path, overrides: dict[str, float], expected_substr: str
+) -> None:
+    """T1: Implausible speed/voltage/current/power/overspeed combinations must raise ValueError."""
+    payload: dict[str, object] = {
+        "peak_active_power_w": 200000.0,
+        "continuous_active_power_w": 100000.0,
+        "peak_regen_power_w": 150000.0,
+        "base_speed_rpm": 6000.0,
+        "max_operating_speed_rpm": 15000.0,
+        "overspeed_factor": 1.2,
+        "v_dc_bus_min_v": 500.0,
+        "v_dc_bus_nominal_v": 700.0,
+        "v_dc_bus_max_v": 850.0,
+        "i_phase_max_arms": 400.0,
+        "i_phase_cont_arms": 220.0,
+        "f_switching_pwm_hz": 20000.0,
+    }
+    payload.update(overrides)
+    pj = tmp_path / "implausible.json"
+    pj.write_text(json.dumps(payload), encoding="utf-8")
+    with pytest.raises(ValueError, match=expected_substr):
+        load_partial_screen_json(pj)
+
+
+def test_t5_prose_accepts_lte_inequality_operators(tmp_path: Path) -> None:
+    """T5: Prose entries using `<=` or `≤` (e.g. Peak drive `<= 350,000 W`) must parse cleanly."""
+    for idx, op in enumerate(("<=", "≤")):
+        b_path = tmp_path / f"lte_{idx}.md"
+        b_path.write_text(
+            f"- **Speed:** Base speed `6000` RPM | Max operating speed `15000` RPM\n"
+            f"- **Power:** Continuous `{op} 140,000 W` | Peak drive `{op} 350,000 W`\n"
+            f"- **Inverter:** `V_dc_min` `550` V | `I_max` `600` Arms | `I_cont` `320` Arms | `f_sw` `20000` Hz\n",
+            encoding="utf-8",
+        )
+        spec = parse_baseline_for_screen(b_path)
+        assert spec.continuous_active_power_w == pytest.approx(140_000.0)
+        assert spec.peak_active_power_w == pytest.approx(350_000.0)
+
+
+def test_t2_feasibility_screen_writes_relative_paths_no_home_leak(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """T2: gate1/gate2/gate3 reports write project-relative paths and pass home-path hygiene."""
+    from tests.test_repo_hygiene import _HOME_PATH_RE
+
+    fake_proj = tmp_path / "Users" / "tester" / "motor_proj"
+    docs_dir = fake_proj / "docs"
+    cfg_dir = fake_proj / "config"
+    docs_dir.mkdir(parents=True)
+    cfg_dir.mkdir(parents=True)
+
+    baseline = docs_dir / "Baseline_Requirements_Master.md"
+    baseline.write_text(
+        "# Baseline\n"
+        "```yaml feasibility-screen\n"
+        "peak_active_power_w: 200000\n"
+        "continuous_active_power_w: 100000\n"
+        "peak_regen_power_w: 160000\n"
+        "base_speed_rpm: 6500\n"
+        "max_operating_speed_rpm: 15000\n"
+        "overspeed_factor: 1.2\n"
+        "v_dc_bus_min_v: 600\n"
+        "v_dc_bus_nominal_v: 750\n"
+        "v_dc_bus_max_v: 900\n"
+        "i_phase_max_arms: 450\n"
+        "i_phase_cont_arms: 250\n"
+        "f_switching_pwm_hz: 24000\n"
+        "```\n",
+        encoding="utf-8",
+    )
+    cfg_copy = cfg_dir / "design_requirements.json"
+    cfg_copy.write_text(EXAMPLE_CFG.read_text(encoding="utf-8"), encoding="utf-8")
+
+    ext_json = tmp_path / "Users" / "tester" / "other" / "partial.json"
+    ext_json.parent.mkdir(parents=True)
+    ext_json.write_text(
+        json.dumps(
+            {
+                "peak_active_power_w": 200000.0,
+                "continuous_active_power_w": 100000.0,
+                "base_speed_rpm": 6500.0,
+                "max_operating_speed_rpm": 15000.0,
+                "v_dc_bus_min_v": 600.0,
+                "i_phase_max_arms": 450.0,
+                "i_phase_cont_arms": 250.0,
+                "f_switching_pwm_hz": 24000.0,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    monkeypatch.setattr(fs_cli, "PROJECT_ROOT", fake_proj)
+
+    out_g1 = fake_proj / "docs" / "stage_outputs" / "feasibility_screen_gate1.md"
+    fs_cli.main(["--mode", "gate1", "--write-default"])
+    capsys.readouterr()
+    g1_txt = out_g1.read_text(encoding="utf-8")
+    forbidden_prefix = "/" + "Users/tester/"
+    assert "- Source: `docs/Baseline_Requirements_Master.md`" in g1_txt
+    assert not _HOME_PATH_RE.search(g1_txt)
+    assert forbidden_prefix not in g1_txt
+
+    out_g2 = fake_proj / "docs" / "stage_outputs" / "feasibility_screen_gate2.md"
+    fs_cli.main(["--mode", "gate2", "--partial-json", str(ext_json), "--write-default", "--json"])
+    g2_payload = json.loads(capsys.readouterr().out)
+    g2_txt = out_g2.read_text(encoding="utf-8")
+    assert "- Source: `partial.json`" in g2_txt
+    assert g2_payload["output"] == "docs/stage_outputs/feasibility_screen_gate2.md"
+    assert not _HOME_PATH_RE.search(g2_txt)
+    assert forbidden_prefix not in g2_txt
+
+    out_g3 = fake_proj / "docs" / "stage_outputs" / "feasibility_screen_gate3.md"
+    fs_cli.main(["--mode", "gate3", "--write-default"])
+    capsys.readouterr()
+    g3_txt = out_g3.read_text(encoding="utf-8")
+    assert "- Config: `config/design_requirements.json`" in g3_txt
+    assert not _HOME_PATH_RE.search(g3_txt)
+    assert forbidden_prefix not in g3_txt

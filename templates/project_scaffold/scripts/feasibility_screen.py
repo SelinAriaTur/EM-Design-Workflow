@@ -36,6 +36,20 @@ from src.sizing.feasibility import (  # noqa: E402
 )
 
 
+def _display_path(path: Path) -> str:
+    """Format path relative to PROJECT_ROOT when inside it to avoid leaking local home paths."""
+    try:
+        return path.resolve().relative_to(PROJECT_ROOT.resolve()).as_posix()
+    except ValueError:
+        return path.name if path.is_absolute() else path.as_posix()
+
+
+def _format_source_label(source_label: str) -> str:
+    if source_label.startswith("config:"):
+        return source_label
+    return _display_path(Path(source_label))
+
+
 def _format_mass_front_md(front: ReducedOrderMassFront) -> str:
     status = "INTERSECTS limits" if front.intersects_limits else "DOES NOT intersect limits"
     lines = [
@@ -76,7 +90,7 @@ def _format_pre_topology_md(mode: str, result: PreTopologyScreenResult) -> str:
         "",
         f"**Overall Status:** {status_word} ({feasible_count} / {len(result.rows)} feasible rows; `p_max = {result.p_max_pwm}`)",
         "",
-        f"- Source: `{s.source_label}`",
+        f"- Source: `{_format_source_label(s.source_label)}`",
         f"- Power plane: `{s.power_measurement_plane}` | `eta_est = {s.efficiency_est:.3f}`",
         f"- Speeds: `base = {s.base_speed_rpm:.0f} RPM`, `max = {s.max_operating_speed_rpm:.0f} RPM`, `overspeed = {s.overspeed_factor:.2f}x`",
         f"- Bus voltages: `V_dc_min = {s.v_dc_bus_min_v:.1f} V`, `V_dc_nom = {s.v_dc_bus_nominal_v:.1f} V`, `V_dc_regen = {(s.v_dc_bus_regen_v or s.v_dc_bus_nominal_v):.1f} V`, `V_dc_max = {s.v_dc_bus_max_v:.1f} V`",
@@ -132,7 +146,7 @@ def _format_gate3_md(audit: Gate3FeasibilityAudit, cfg_path: Path) -> str:
     lines = [
         f"# Gate 3 Feasibility Audit — {status}",
         "",
-        f"- Config: `{cfg_path}`",
+        f"- Config: `{_display_path(cfg_path)}`",
         f"- `p_max_pwm`: `{audit.p_max_pwm}`",
         f"- `k_cold_flux`: `{audit.asc_cold_flux_factor:.4f}`",
         f"- `dq_mtpa_feasible`: `{audit.dq_mtpa_feasible}` | `dq_fw_base_feasible`: `{audit.dq_fw_base_feasible}`",
@@ -227,7 +241,7 @@ def main(argv: list[str] | None = None) -> int:
                     }
                     for r in result.rows
                 ],
-                "output": str(out_path) if out_path else None,
+                "output": _display_path(out_path) if out_path else None,
             }
             print(json.dumps(payload, indent=2))
         else:
@@ -261,7 +275,7 @@ def main(argv: list[str] | None = None) -> int:
                     "dq_fw_base_feasible": audit.dq_fw_base_feasible,
                     "errors": list(audit.errors),
                     "warnings": list(audit.warnings),
-                    "conflict_report": str(conflict_path) if conflict_path else None,
+                    "conflict_report": _display_path(conflict_path) if conflict_path else None,
                 },
                 indent=2,
             )
@@ -269,7 +283,7 @@ def main(argv: list[str] | None = None) -> int:
     else:
         print(md)
         if conflict_path is not None:
-            print(f"\nWrote conflict report: {conflict_path}", file=sys.stderr)
+            print(f"\nWrote conflict report: {_display_path(conflict_path)}", file=sys.stderr)
     return 0 if audit.passed else 1
 
 

@@ -168,6 +168,7 @@ def _synthetic_package(*, fault_fail: bool = False) -> DesignDeliverablePackage:
             mesh_convergence_passed=True,
             core_loss_fit_max_rel_err_pct=8.5,
             core_loss_fit_status="PASS",
+            cad_vs_fea_parity_passed=True,
         ),
         inverter_summary=InverterInsulationSummary(
             svpwm_v_ll_pk_req_at_base_v=582.0,
@@ -1433,3 +1434,63 @@ def test_group_c_copper_parity_negative_hk_confirmation_and_cad_clash_gates(tmp_
     hashes = compute_input_artifact_hashes(tmp_path, ["config.json", "missing.json"])
     assert list(hashes.keys()) == ["config.json"]
     assert len(hashes["config.json"]) == 64
+
+
+def test_t4_gate7_none_clash_or_parity_is_pending_not_pass() -> None:
+    """T4: evaluate_gate_7_readiness marks None clash or CAD-vs-FEA parity as PENDING, with FAIL precedence."""
+    from src.postproc.design_report import CadManifestSummary
+
+    pkg = _synthetic_package()
+
+    # None clash -> PENDING
+    pkg_clash_none = pkg.model_copy(
+        update={
+            "cad_manifest": CadManifestSummary(
+                topology="radial_inner_rotor/spm_halbach",
+                step_roundtrip_passed=True,
+                dxf_check_passed=True,
+                assembly_interference_passed=None,
+            )
+        }
+    )
+    row_clash_none = next(i for i in evaluate_gate_7_readiness(pkg_clash_none) if "CAD Deliverables" in i.gate_item)
+    assert row_clash_none.status == "PENDING"
+    assert "Clashes=PENDING" in row_clash_none.measured
+
+    # None parity -> PENDING
+    pkg_parity_none = pkg.model_copy(
+        update={
+            "cad_manifest": CadManifestSummary(
+                topology="radial_inner_rotor/spm_halbach",
+                step_roundtrip_passed=True,
+                dxf_check_passed=True,
+                assembly_interference_passed=True,
+            ),
+            "em_summary": pkg.em_summary.model_copy(update={"cad_vs_fea_parity_passed": None}),
+        }
+    )
+    row_parity_none = next(i for i in evaluate_gate_7_readiness(pkg_parity_none) if "CAD Deliverables" in i.gate_item)
+    assert row_parity_none.status == "PENDING"
+    assert "CAD-vs-FEA=PENDING" in row_parity_none.measured
+
+    # Hard-fail precedence: None clash + False parity -> FAIL
+    pkg_fail_prec = pkg_clash_none.model_copy(
+        update={"em_summary": pkg.em_summary.model_copy(update={"cad_vs_fea_parity_passed": False})}
+    )
+    row_fail = next(i for i in evaluate_gate_7_readiness(pkg_fail_prec) if "CAD Deliverables" in i.gate_item)
+    assert row_fail.status == "FAIL"
+
+    # All True -> PASS
+    pkg_ok = pkg.model_copy(
+        update={
+            "cad_manifest": CadManifestSummary(
+                topology="radial_inner_rotor/spm_halbach",
+                step_roundtrip_passed=True,
+                dxf_check_passed=True,
+                assembly_interference_passed=True,
+            ),
+            "em_summary": pkg.em_summary.model_copy(update={"cad_vs_fea_parity_passed": True}),
+        }
+    )
+    row_ok = next(i for i in evaluate_gate_7_readiness(pkg_ok) if "CAD Deliverables" in i.gate_item)
+    assert row_ok.status == "PASS"

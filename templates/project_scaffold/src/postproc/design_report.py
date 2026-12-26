@@ -932,36 +932,44 @@ def evaluate_gate_7_readiness(pkg: DesignDeliverablePackage) -> list[Gate7Signof
     )
 
     if pkg.cad_manifest is not None:
-        clash_ok = pkg.cad_manifest.assembly_interference_passed is not False
-        parity_ok = pkg.em_summary.cad_vs_fea_parity_passed is not False
-        cad_ok = (
-            pkg.cad_manifest.step_roundtrip_passed
-            and pkg.cad_manifest.dxf_check_passed
-            and clash_ok
-            and parity_ok
+        clash_val = pkg.cad_manifest.assembly_interference_passed
+        parity_val = pkg.em_summary.cad_vs_fea_parity_passed
+        cad_hard_fail = (
+            (not pkg.cad_manifest.step_roundtrip_passed)
+            or (not pkg.cad_manifest.dxf_check_passed)
+            or (clash_val is False)
+            or (parity_val is False)
+        )
+        cad_pending = (clash_val is None) or (parity_val is None)
+        cad_status: Literal["PASS", "FAIL", "PENDING"] = (
+            "FAIL" if cad_hard_fail else ("PENDING" if cad_pending else "PASS")
         )
         cad_measured = (
             f"STEP={pkg.cad_manifest.step_roundtrip_passed}, DXF={pkg.cad_manifest.dxf_check_passed}"
         )
-        if pkg.cad_manifest.assembly_interference_passed is not None:
+        if clash_val is None:
+            cad_measured += ", Clashes=PENDING"
+        else:
             total_cm3 = sum(
                 float(p.get("overlap_volume_cm3", float(p.get("overlap_volume_m3", 0.0)) * 1e6))
                 for p in pkg.cad_manifest.interference_pairs
             )
             cad_measured += (
                 f", Clashes={len(pkg.cad_manifest.interference_pairs)}"
-                + (f" ({total_cm3:.2f} cm^3)" if not clash_ok else "")
+                + (f" ({total_cm3:.2f} cm^3)" if clash_val is False else "")
             )
-        if pkg.em_summary.cad_vs_fea_parity_passed is False:
+        if parity_val is False:
             cad_measured += ", CAD-vs-FEA mismatch"
-        elif pkg.em_summary.cad_vs_fea_parity_passed is True:
+        elif parity_val is True:
             cad_measured += ", CAD-vs-FEA=PASS"
+        else:
+            cad_measured += ", CAD-vs-FEA=PENDING"
         items.append(
             Gate7SignoffItem(
                 gate_item="CAD Deliverables (STEP AP214 & 2D DXF)",
                 criterion="Round-trip OCC STEP, DXF, zero assembly clashes & CAD-vs-FEA parity pass",
                 measured=cad_measured,
-                status="PASS" if cad_ok else "FAIL",
+                status=cad_status,
             )
         )
     else:

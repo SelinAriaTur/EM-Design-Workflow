@@ -748,7 +748,8 @@ def _inspect_deliverables_summary(project_root: Path) -> dict[str, Any]:
     elif isinstance(cad_to_check, dict):
         if cad_to_check.get("step_roundtrip_passed") is not True or cad_to_check.get("dxf_check_passed") is not True:
             result["cad_failed"] = True
-        if cad_to_check.get("assembly_interference_passed") is False:
+        clash_val = cad_to_check.get("assembly_interference_passed")
+        if clash_val is False:
             pairs = cad_to_check.get("interference_pairs") or []
             pair_labels = ", ".join(
                 f"{p.get('part_a')}×{p.get('part_b')}"
@@ -760,6 +761,11 @@ def _inspect_deliverables_summary(project_root: Path) -> dict[str, Any]:
                 f"CAD assembly interference detected ({len(pairs)} pair(s)"
                 + (f": {pair_labels}" if pair_labels else "")
                 + ")"
+            )
+        elif clash_val is not True:
+            result["cad_failed"] = True
+            result["gate7_hold_reasons"].append(
+                "CAD assembly_interference_passed is missing or null (requires assembly_interference_passed=True)"
             )
 
     # Cross-artifact staleness check: docs/gate7_audit.md vs design_package_summary.json
@@ -779,10 +785,10 @@ def _inspect_deliverables_summary(project_root: Path) -> dict[str, Any]:
                     f"docs/gate7_audit.md audited stale design_package_summary.json "
                     f"(recorded {recorded[:12]} != current {actual_sha[:12]}) — re-run Prompt 7.4"
                 )
-        elif summary_path.stat().st_mtime > gate7_audit_path.stat().st_mtime + 2.0:
+        else:
             result["gate7_hold_reasons"].append(
-                "docs/gate7_audit.md is older than docs/deliverables/design_package_summary.json "
-                "— re-run Prompt 7.4"
+                "docs/gate7_audit.md is missing a Summary SHA-256 hash for "
+                "docs/deliverables/design_package_summary.json — re-run Prompt 7.4"
             )
 
     return result
@@ -1249,7 +1255,7 @@ def collect_status(project_root: Path = PROJECT_ROOT, *, run_smoke: bool = False
     gate_hold_reasons[7].extend(deliverables_summary["gate7_hold_reasons"])
     if deliverables_summary["cad_failed"]:
         gate_hold_reasons[7].append(
-            "CAD verification failed (STEP/DXF round-trip check did not pass)"
+            "CAD verification failed (STEP/DXF round-trip or assembly interference check did not pass)"
         )
 
     # Walk stages 1..7 strictly in order; stop at the first incomplete prompt OR held gate (J2).

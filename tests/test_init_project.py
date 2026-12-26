@@ -3200,6 +3200,8 @@ def test_bootstrap_renders_readme_license_hygiene_and_scaffold_commit_sha(tmp_pa
             "vac_vacodur_49",
             "--license",
             "MIT",
+            "--license-holder",
+            "Synthetic Holder",
             "--allow-dirty",
         ],
         cwd=REPO_ROOT,
@@ -3214,7 +3216,8 @@ def test_bootstrap_renders_readme_license_hygiene_and_scaffold_commit_sha(tmp_pa
     assert "Third-party documents and data" in readme
     assert "<PROJECT_NAME>" not in readme and "<UPSTREAM_SHA>" not in readme
     lic = (target / "LICENSE").read_text(encoding="utf-8")
-    assert "MIT License" in lic and "Hygiene_Test_PMSM" in lic
+    assert "MIT License" in lic and "Synthetic Holder" in lic
+    assert "Hygiene_Test_PMSM" not in lic
     assert (target / "tests" / "test_repo_hygiene.py").is_file()
 
     lock_before = json.loads((target / "library_lock.json").read_text(encoding="utf-8"))
@@ -3242,4 +3245,138 @@ def test_bootstrap_renders_readme_license_hygiene_and_scaffold_commit_sha(tmp_pa
     assert res_up.returncode == 0, res_up.stderr
     lock_after = json.loads((target / "library_lock.json").read_text(encoding="utf-8"))
     assert lock_after["scaffold_commit_sha"] == "0000000oldsha"
+
+
+def test_t5_mit_license_holder_resolution_and_validation(tmp_path: Path) -> None:
+    """T5: --license MIT prefers --license-holder, then git user.name, then project name; rejects bad flag combos."""
+    import os
+
+    # 1. Explicit --license-holder overrides git user.name
+    t_explicit = tmp_path / "lic_explicit"
+    res_exp = subprocess.run(
+        [
+            sys.executable,
+            str(INIT_SCRIPT),
+            "--target",
+            str(t_explicit),
+            "--project-name",
+            "Motor_Proj_A",
+            "--license",
+            "MIT",
+            "--license-holder",
+            "Ada Lovelace",
+            "--allow-dirty",
+        ],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res_exp.returncode == 0, res_exp.stderr
+    lic_exp = (t_explicit / "LICENSE").read_text(encoding="utf-8")
+    assert "Ada Lovelace" in lic_exp
+    assert "Motor_Proj_A" not in lic_exp
+
+    # 2. Without --license-holder, CLI reads git config user.name from repo/global config
+    expected_git_name = subprocess.run(
+        ["git", "config", "--get", "user.name"],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    ).stdout.strip()
+    t_git = tmp_path / "lic_git_name"
+    res_git = subprocess.run(
+        [
+            sys.executable,
+            str(INIT_SCRIPT),
+            "--target",
+            str(t_git),
+            "--project-name",
+            "Motor_Proj_B",
+            "--license",
+            "MIT",
+            "--allow-dirty",
+        ],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res_git.returncode == 0, res_git.stderr
+    lic_git = (t_git / "LICENSE").read_text(encoding="utf-8")
+    if expected_git_name:
+        assert expected_git_name in lic_git
+        assert "Motor_Proj_B" not in lic_git
+    else:
+        assert "Motor_Proj_B" in lic_git
+
+    # 3. Deterministic isolated checks of _resolve_license_holder (global config & empty fallback)
+    if str(REPO_ROOT) not in sys.path:
+        sys.path.insert(0, str(REPO_ROOT))
+    from scripts import init_project as init_mod
+
+    gitconfig = tmp_path / "gitconfig_custom"
+    gitconfig.write_text("[user]\n\tname = Grace Hopper\n", encoding="utf-8")
+    isolated_dir = tmp_path / "no_git_repo"
+    isolated_dir.mkdir()
+    old_global = os.environ.get("GIT_CONFIG_GLOBAL")
+    old_nosys = os.environ.get("GIT_CONFIG_NOSYSTEM")
+    try:
+        os.environ["GIT_CONFIG_GLOBAL"] = str(gitconfig)
+        os.environ["GIT_CONFIG_NOSYSTEM"] = "1"
+        assert init_mod._resolve_license_holder(None, "Motor_Proj_C", cwd=isolated_dir) == "Grace Hopper"
+        assert init_mod._resolve_license_holder("  Explicit Name  ", "Motor_Proj_C", cwd=isolated_dir) == "Explicit Name"
+
+        os.environ["GIT_CONFIG_GLOBAL"] = "/dev/null"
+        assert init_mod._resolve_license_holder(None, "Motor_Proj_C", cwd=isolated_dir) == "Motor_Proj_C"
+    finally:
+        if old_global is None:
+            os.environ.pop("GIT_CONFIG_GLOBAL", None)
+        else:
+            os.environ["GIT_CONFIG_GLOBAL"] = old_global
+        if old_nosys is None:
+            os.environ.pop("GIT_CONFIG_NOSYSTEM", None)
+        else:
+            os.environ["GIT_CONFIG_NOSYSTEM"] = old_nosys
+
+    # 4. --license-holder without --license MIT or with --update-materials fails
+    res_no_mit = subprocess.run(
+        [
+            sys.executable,
+            str(INIT_SCRIPT),
+            "--target",
+            str(tmp_path / "bad_no_mit"),
+            "--project-name",
+            "Bad",
+            "--license-holder",
+            "Someone",
+        ],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res_no_mit.returncode != 0
+    assert "--license MIT" in res_no_mit.stderr
+
+    res_upd = subprocess.run(
+        [
+            sys.executable,
+            str(INIT_SCRIPT),
+            "--target",
+            str(t_git),
+            "--update-materials",
+            "--materials",
+            "vac_vacodur_49",
+            "--license-holder",
+            "Someone",
+        ],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res_upd.returncode != 0
+    assert "--update-materials" in res_upd.stderr
 

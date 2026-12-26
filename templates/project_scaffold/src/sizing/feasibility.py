@@ -1919,6 +1919,68 @@ class PartialScreenSpec:
     allow_early_fw_at_base_speed: bool = False
     defaults_used: tuple[str, ...] = ()
 
+    def __post_init__(self) -> None:
+        pos_checks: tuple[tuple[str, float], ...] = (
+            ("peak_active_power_w", self.peak_active_power_w),
+            ("continuous_active_power_w", self.continuous_active_power_w),
+            ("base_speed_rpm", self.base_speed_rpm),
+            ("max_operating_speed_rpm", self.max_operating_speed_rpm),
+            ("v_dc_bus_min_v", self.v_dc_bus_min_v),
+            ("v_dc_bus_nominal_v", self.v_dc_bus_nominal_v),
+            ("v_dc_bus_max_v", self.v_dc_bus_max_v),
+            ("i_phase_max_arms", self.i_phase_max_arms),
+            ("i_phase_cont_arms", self.i_phase_cont_arms),
+            ("f_switching_pwm_hz", self.f_switching_pwm_hz),
+            ("inverter_modulation_index_max", self.inverter_modulation_index_max),
+            ("min_pwm_to_fund_ratio", self.min_pwm_to_fund_ratio),
+        )
+        for name, val in pos_checks:
+            if not math.isfinite(val) or val <= 0.0:
+                raise ValueError(f"Implausible value for {name}: expected > 0, got {val:g}.")
+        if not math.isfinite(self.peak_regen_power_w) or self.peak_regen_power_w < 0.0:
+            raise ValueError(
+                f"Implausible value for peak_regen_power_w: expected >= 0, got {self.peak_regen_power_w:g}."
+            )
+        if self.v_dc_bus_regen_v is not None and (
+            not math.isfinite(self.v_dc_bus_regen_v) or self.v_dc_bus_regen_v <= 0.0
+        ):
+            raise ValueError(
+                f"Implausible value for v_dc_bus_regen_v: expected > 0, got {self.v_dc_bus_regen_v:g}."
+            )
+        if not math.isfinite(self.efficiency_est) or not (0.0 < self.efficiency_est <= 1.0):
+            raise ValueError(
+                f"Implausible value for efficiency_est: expected in (0, 1], got {self.efficiency_est:g}."
+            )
+        if not math.isfinite(self.overspeed_factor) or self.overspeed_factor < 1.0:
+            raise ValueError(
+                f"Implausible overspeed_factor ({self.overspeed_factor:g}): must be >= 1.0."
+            )
+        if self.base_speed_rpm > self.max_operating_speed_rpm:
+            raise ValueError(
+                f"Implausible speed envelope: base_speed_rpm ({self.base_speed_rpm:g}) "
+                f"> max_operating_speed_rpm ({self.max_operating_speed_rpm:g})."
+            )
+        if self.v_dc_bus_min_v > self.v_dc_bus_nominal_v:
+            raise ValueError(
+                f"Implausible DC-bus voltage envelope: v_dc_bus_min_v ({self.v_dc_bus_min_v:g} V) "
+                f"> v_dc_bus_nominal_v ({self.v_dc_bus_nominal_v:g} V)."
+            )
+        if self.v_dc_bus_nominal_v > self.v_dc_bus_max_v:
+            raise ValueError(
+                f"Implausible DC-bus voltage envelope: v_dc_bus_nominal_v ({self.v_dc_bus_nominal_v:g} V) "
+                f"> v_dc_bus_max_v ({self.v_dc_bus_max_v:g} V)."
+            )
+        if self.i_phase_cont_arms > self.i_phase_max_arms:
+            raise ValueError(
+                f"Implausible phase current limits: i_phase_cont_arms ({self.i_phase_cont_arms:g} A_rms) "
+                f"> i_phase_max_arms ({self.i_phase_max_arms:g} A_rms)."
+            )
+        if self.continuous_active_power_w > self.peak_active_power_w:
+            raise ValueError(
+                f"Implausible power limits: continuous_active_power_w ({self.continuous_active_power_w:g} W) "
+                f"> peak_active_power_w ({self.peak_active_power_w:g} W)."
+            )
+
 
 @dataclass(frozen=True)
 class TopologyScreenRow:
@@ -2041,28 +2103,42 @@ _FEASIBILITY_FENCE_RE = re.compile(
     r"^[ \t]*(`{3,})(?:yaml|yml|json)[ \t]+feasibility-screen[ \t]*\r?\n(.*?)^[ \t]*\1[ \t]*$",
     re.DOTALL | re.MULTILINE | re.IGNORECASE,
 )
+_PROSE_FIELD_SPLIT_RE = re.compile(r"[\r\n|;]+")
+_PROSE_NUM = r"([0-9][0-9,]*(?:\.[0-9]+)?)"
+_PROSE_SEP = r"[`*]*[ \t]*(?:\([^()\r\n|0-9_]*\)[ \t]*)?[:= \t`*]*?(?:<=|≤|>=|≥|~)?[:= \t`]*"
+
+
+def _split_prose_fields(prose_text: str) -> list[str]:
+    """Split prose text on newlines, pipes, and semicolons so matches stay within one field."""
+    return [seg for seg in _PROSE_FIELD_SPLIT_RE.split(prose_text) if seg.strip()]
 
 
 def _extract_value_with_unit(
-    text: str,
+    prose_text: str,
     patterns: Sequence[str],
     unit_scale: dict[str, float],
 ) -> Optional[float]:
+    fields = _split_prose_fields(prose_text)
     for pat in patterns:
-        m = re.search(pat, text, re.IGNORECASE)
-        if m:
-            raw_num = float(m.group(1).replace(",", ""))
-            raw_unit = m.group(2).strip().lower() if m.lastindex and m.lastindex >= 2 and m.group(2) else ""
-            scale = unit_scale.get(raw_unit, 1.0)
-            return raw_num * scale
+        regex = re.compile(pat, re.IGNORECASE)
+        for seg in fields:
+            m = regex.search(seg)
+            if m:
+                raw_num = float(m.group(1).replace(",", ""))
+                raw_unit = m.group(2).strip().lower() if m.lastindex and m.lastindex >= 2 and m.group(2) else ""
+                scale = unit_scale.get(raw_unit, 1.0)
+                return raw_num * scale
     return None
 
 
-def _extract_optional_scalar(text: str, patterns: Sequence[str]) -> Optional[float]:
+def _extract_optional_scalar(prose_text: str, patterns: Sequence[str]) -> Optional[float]:
+    fields = _split_prose_fields(prose_text)
     for pat in patterns:
-        m = re.search(pat, text, re.IGNORECASE)
-        if m:
-            return float(m.group(1).replace(",", ""))
+        regex = re.compile(pat, re.IGNORECASE)
+        for seg in fields:
+            m = regex.search(seg)
+            if m:
+                return float(m.group(1).replace(",", ""))
     return None
 
 
@@ -2081,11 +2157,14 @@ def parse_baseline_for_screen(baseline_path: Path) -> PartialScreenSpec:
     """Parse Gate 1/2 screen parameters from Baseline_Requirements_Master.md.
 
     Prefers a fenced ```` ```yaml feasibility-screen ```` block when present and falls back
-    to flexible prose parsing (accepting W/kW/MW, Hz/kHz, RPM/krpm, and wording variants).
-    Reports every missing required field in plain language and lists every default used.
+    to strict single-field prose parsing (accepting W/kW/MW, Hz/kHz, RPM/krpm, <= / ≤, and
+    wording variants). Removes the fenced block before prose matching so null keys never
+    bleed from a neighbor key. Reports every missing required field in plain language and
+    lists every default used.
     """
     text = baseline_path.read_text(encoding="utf-8")
     fenced = _extract_fenced_screen_data(text)
+    prose_text = _FEASIBILITY_FENCE_RE.sub("", text)
     defaults_used: list[str] = []
 
     def _fenced_float(key: str) -> Optional[float]:
@@ -2104,10 +2183,10 @@ def parse_baseline_for_screen(baseline_path: Path) -> PartialScreenSpec:
     p_cont_w = _fenced_float("continuous_active_power_w")
     if p_cont_w is None:
         p_cont_w = _extract_value_with_unit(
-            text,
+            prose_text,
             [
-                r"Continuous(?:\s+(?:active|shaft|rated|drive))?(?:\s+power)?[:\s`*~]+([0-9.,]+)`?\s*(MW|kW|W)\b",
-                r"continuous_active_power_w[^0-9]*([0-9.,]+)`?\s*(MW|kW|W)?\b",
+                rf"\bContinuous(?:[ \t]+(?:active|shaft|rated|drive))?(?:[ \t]+power)?{_PROSE_SEP}{_PROSE_NUM}`?[ \t]*(MW|kW|W)\b",
+                rf"\bcontinuous_active_power_w\b{_PROSE_SEP}{_PROSE_NUM}`?(?:[ \t]*(MW|kW|W))?\b",
             ],
             power_units,
         )
@@ -2115,10 +2194,10 @@ def parse_baseline_for_screen(baseline_path: Path) -> PartialScreenSpec:
     p_pk_w = _fenced_float("peak_active_power_w")
     if p_pk_w is None:
         p_pk_w = _extract_value_with_unit(
-            text,
+            prose_text,
             [
-                r"Peak\s+(?:drive|active|motoring|shaft)(?:\s+power)?[:\s`*~]+([0-9.,]+)`?\s*(MW|kW|W)\b",
-                r"peak_active_power_w[^0-9]*([0-9.,]+)`?\s*(MW|kW|W)?\b",
+                rf"\bPeak[ \t]+(?:drive|active|motoring|shaft)(?:[ \t]+power)?{_PROSE_SEP}{_PROSE_NUM}`?[ \t]*(MW|kW|W)\b",
+                rf"\bpeak_active_power_w\b{_PROSE_SEP}{_PROSE_NUM}`?(?:[ \t]*(MW|kW|W))?\b",
             ],
             power_units,
         )
@@ -2126,10 +2205,10 @@ def parse_baseline_for_screen(baseline_path: Path) -> PartialScreenSpec:
     p_reg_w = _fenced_float("peak_regen_power_w")
     if p_reg_w is None:
         p_reg_w = _extract_value_with_unit(
-            text,
+            prose_text,
             [
-                r"Peak\s+regen(?:eration|erative)?(?:\s+(?:active|shaft|braking|power))*[:\s`*~]+([0-9.,]+)`?\s*(MW|kW|W)\b",
-                r"peak_regen_power_w[^0-9]*([0-9.,]+)`?\s*(MW|kW|W)?\b",
+                rf"\bPeak[ \t]+regen(?:eration|erative)?(?:[ \t]+(?:active|shaft|braking|power))*{_PROSE_SEP}{_PROSE_NUM}`?[ \t]*(MW|kW|W)\b",
+                rf"\bpeak_regen_power_w\b{_PROSE_SEP}{_PROSE_NUM}`?(?:[ \t]*(MW|kW|W))?\b",
             ],
             power_units,
         )
@@ -2137,10 +2216,10 @@ def parse_baseline_for_screen(baseline_path: Path) -> PartialScreenSpec:
     n_base = _fenced_float("base_speed_rpm")
     if n_base is None:
         n_base = _extract_value_with_unit(
-            text,
+            prose_text,
             [
-                r"Base(?:\s+(?:rotational|operating|corner))?\s+speed[:\s`*~]+([0-9.,]+)`?\s*(krpm|RPM)\b",
-                r"base_speed_rpm[^0-9]*([0-9.,]+)`?\s*(krpm|RPM)?\b",
+                rf"\bBase(?:[ \t]+(?:rotational|operating|corner))?[ \t]+speed\b{_PROSE_SEP}{_PROSE_NUM}`?[ \t]*(krpm|RPM)\b",
+                rf"\bbase_speed_rpm\b{_PROSE_SEP}{_PROSE_NUM}`?(?:[ \t]*(krpm|RPM))?\b",
             ],
             speed_units,
         )
@@ -2148,10 +2227,10 @@ def parse_baseline_for_screen(baseline_path: Path) -> PartialScreenSpec:
     n_max = _fenced_float("max_operating_speed_rpm")
     if n_max is None:
         n_max = _extract_value_with_unit(
-            text,
+            prose_text,
             [
-                r"Max(?:imum)?(?:\s+(?:operating|rotational|motor))?\s+speed[:\s`*~]+([0-9.,]+)`?\s*(krpm|RPM)\b",
-                r"max_operating_speed_rpm[^0-9]*([0-9.,]+)`?\s*(krpm|RPM)?\b",
+                rf"\bMax(?:imum)?(?:[ \t]+(?:operating|rotational|motor))?[ \t]+speed\b{_PROSE_SEP}{_PROSE_NUM}`?[ \t]*(krpm|RPM)\b",
+                rf"\bmax_operating_speed_rpm\b{_PROSE_SEP}{_PROSE_NUM}`?(?:[ \t]*(krpm|RPM))?\b",
             ],
             speed_units,
         )
@@ -2159,30 +2238,30 @@ def parse_baseline_for_screen(baseline_path: Path) -> PartialScreenSpec:
     v_min = _fenced_float("v_dc_bus_min_v")
     if v_min is None:
         v_min = _extract_optional_scalar(
-            text,
+            prose_text,
             [
-                r"V_dc(?:_bus)?_min\b[^0-9]*([0-9.,]+)`?\s*V\b",
-                r"v_dc_bus_min_v\b[^0-9]*([0-9.,]+)`?\s*V?\b",
+                rf"\bV_dc(?:_bus)?_min\b{_PROSE_SEP}{_PROSE_NUM}`?[ \t]*V\b",
+                rf"\bv_dc_bus_min_v\b{_PROSE_SEP}{_PROSE_NUM}`?(?:[ \t]*V)?\b",
             ],
         )
 
     i_max = _fenced_float("i_phase_max_arms")
     if i_max is None:
         i_max = _extract_optional_scalar(
-            text,
+            prose_text,
             [
-                r"I_(?:phase_)?max\b[^0-9]*([0-9.,]+)`?\s*A(?:[_\s]?rms)?\b",
-                r"i_phase_max_arms\b[^0-9]*([0-9.,]+)`?\s*A?(?:[_\s]?rms)?\b",
+                rf"\bI_(?:phase_)?max\b{_PROSE_SEP}{_PROSE_NUM}`?[ \t]*A(?:[_\s]?rms)?\b",
+                rf"\bi_phase_max_arms\b{_PROSE_SEP}{_PROSE_NUM}`?(?:[ \t]*A(?:[_\s]?rms)?)?\b",
             ],
         )
 
     i_cont = _fenced_float("i_phase_cont_arms")
     if i_cont is None:
         i_cont = _extract_optional_scalar(
-            text,
+            prose_text,
             [
-                r"I_(?:phase_)?cont\b[^0-9]*([0-9.,]+)`?\s*A(?:[_\s]?rms)?\b",
-                r"i_phase_cont_arms\b[^0-9]*([0-9.,]+)`?\s*A?(?:[_\s]?rms)?\b",
+                rf"\bI_(?:phase_)?cont\b{_PROSE_SEP}{_PROSE_NUM}`?[ \t]*A(?:[_\s]?rms)?\b",
+                rf"\bi_phase_cont_arms\b{_PROSE_SEP}{_PROSE_NUM}`?(?:[ \t]*A(?:[_\s]?rms)?)?\b",
             ],
         )
 
@@ -2212,8 +2291,11 @@ def parse_baseline_for_screen(baseline_path: Path) -> PartialScreenSpec:
     os_fac = _fenced_float("overspeed_factor")
     if os_fac is None:
         os_fac = _extract_optional_scalar(
-            text,
-            [r"Overspeed\s+factor[:\s`*~]+([0-9.,]+)`?", r"overspeed_factor[^0-9]*([0-9.,]+)`?"],
+            prose_text,
+            [
+                rf"\bOverspeed[ \t]+factor\b{_PROSE_SEP}{_PROSE_NUM}`?",
+                rf"\boverspeed_factor\b{_PROSE_SEP}{_PROSE_NUM}`?",
+            ],
         )
     if os_fac is None:
         os_fac = 1.2
@@ -2222,8 +2304,11 @@ def parse_baseline_for_screen(baseline_path: Path) -> PartialScreenSpec:
     v_nom = _fenced_float("v_dc_bus_nominal_v")
     if v_nom is None:
         v_nom = _extract_optional_scalar(
-            text,
-            [r"V_dc(?:_bus)?_nom(?:inal)?\b[^0-9]*([0-9.,]+)`?\s*V\b", r"v_dc_bus_nominal_v\b[^0-9]*([0-9.,]+)`?"],
+            prose_text,
+            [
+                rf"\bV_dc(?:_bus)?_nom(?:inal)?\b{_PROSE_SEP}{_PROSE_NUM}`?[ \t]*V\b",
+                rf"\bv_dc_bus_nominal_v\b{_PROSE_SEP}{_PROSE_NUM}`?(?:[ \t]*V)?\b",
+            ],
         )
     if v_nom is None:
         v_nom = v_min
@@ -2232,8 +2317,11 @@ def parse_baseline_for_screen(baseline_path: Path) -> PartialScreenSpec:
     v_max = _fenced_float("v_dc_bus_max_v")
     if v_max is None:
         v_max = _extract_optional_scalar(
-            text,
-            [r"V_dc(?:_bus)?_max\b[^0-9]*([0-9.,]+)`?\s*V\b", r"v_dc_bus_max_v\b[^0-9]*([0-9.,]+)`?"],
+            prose_text,
+            [
+                rf"\bV_dc(?:_bus)?_max\b{_PROSE_SEP}{_PROSE_NUM}`?[ \t]*V\b",
+                rf"\bv_dc_bus_max_v\b{_PROSE_SEP}{_PROSE_NUM}`?(?:[ \t]*V)?\b",
+            ],
         )
     if v_max is None:
         v_max = v_nom
@@ -2242,8 +2330,11 @@ def parse_baseline_for_screen(baseline_path: Path) -> PartialScreenSpec:
     v_reg = _fenced_float("v_dc_bus_regen_v")
     if v_reg is None:
         v_reg = _extract_optional_scalar(
-            text,
-            [r"V_dc(?:_bus)?_regen\b[^0-9]*([0-9.,]+)`?\s*V\b", r"v_dc_bus_regen_v\b[^0-9]*([0-9.,]+)`?"],
+            prose_text,
+            [
+                rf"\bV_dc(?:_bus)?_regen\b{_PROSE_SEP}{_PROSE_NUM}`?[ \t]*V\b",
+                rf"\bv_dc_bus_regen_v\b{_PROSE_SEP}{_PROSE_NUM}`?(?:[ \t]*V)?\b",
+            ],
         )
     if v_reg is None:
         v_reg = v_nom
@@ -2252,9 +2343,10 @@ def parse_baseline_for_screen(baseline_path: Path) -> PartialScreenSpec:
     f_sw = _fenced_float("f_switching_pwm_hz")
     if f_sw is None:
         f_sw = _extract_value_with_unit(
-            text,
+            prose_text,
             [
-                r"(?:f_sw|switching\s+frequency|f_switching_pwm_hz)[^0-9]*([0-9.,]+)`?\s*(kHz|Hz)\b",
+                rf"\b(?:f_sw|switching[ \t]+frequency)\b{_PROSE_SEP}{_PROSE_NUM}`?[ \t]*(kHz|Hz)\b",
+                rf"\bf_switching_pwm_hz\b{_PROSE_SEP}{_PROSE_NUM}`?(?:[ \t]*(kHz|Hz))?\b",
             ],
             freq_units,
         )
@@ -2265,8 +2357,8 @@ def parse_baseline_for_screen(baseline_path: Path) -> PartialScreenSpec:
     m_i = _fenced_float("inverter_modulation_index_max")
     if m_i is None:
         m_i = _extract_optional_scalar(
-            text,
-            [r"(?:m_i_max|inverter_modulation_index_max)[^0-9]*([0-9.,]+)`?"],
+            prose_text,
+            [rf"\b(?:m_i_max|inverter_modulation_index_max)\b{_PROSE_SEP}{_PROSE_NUM}`?"],
         )
     if m_i is None:
         m_i = 0.95
@@ -2275,8 +2367,8 @@ def parse_baseline_for_screen(baseline_path: Path) -> PartialScreenSpec:
     min_ratio = _fenced_float("min_pwm_to_fund_ratio")
     if min_ratio is None:
         min_ratio = _extract_optional_scalar(
-            text,
-            [r"min_pwm_to_fund_ratio[^0-9]*([0-9.,]+)`?"],
+            prose_text,
+            [rf"\bmin_pwm_to_fund_ratio\b{_PROSE_SEP}{_PROSE_NUM}`?"],
         )
     if min_ratio is None:
         min_ratio = 12.0
@@ -2286,16 +2378,28 @@ def parse_baseline_for_screen(baseline_path: Path) -> PartialScreenSpec:
     if isinstance(plane_raw, str) and plane_raw.strip().lower() in ("shaft", "dc_bus", "ress"):
         plane: Literal["shaft", "dc_bus", "ress"] = plane_raw.strip().lower()  # type: ignore[assignment]
     else:
-        m_plane = re.search(r"power_measurement_plane[^a-z]*(shaft|dc_bus|ress)", text, re.IGNORECASE)
-        if m_plane:
-            plane = m_plane.group(1).lower()  # type: ignore[assignment]
+        plane_match: Optional[str] = None
+        plane_re = re.compile(
+            rf"\b(?:power_measurement_plane|Power[ \t]+measurement[ \t]+plane)\b{_PROSE_SEP}(shaft|dc_bus|ress)\b",
+            re.IGNORECASE,
+        )
+        for seg in _split_prose_fields(prose_text):
+            m_plane = plane_re.search(seg)
+            if m_plane:
+                plane_match = m_plane.group(1).lower()
+                break
+        if plane_match is not None:
+            plane = plane_match  # type: ignore[assignment]
         else:
             plane = "shaft"
             defaults_used.append("power_measurement_plane='shaft' (defaulted)")
 
     eta_est = _fenced_float("efficiency_est")
     if eta_est is None:
-        eta_est = _extract_optional_scalar(text, [r"efficiency_est[^0-9]*([0-9.]+)"])
+        eta_est = _extract_optional_scalar(
+            prose_text,
+            [rf"\befficiency_est\b{_PROSE_SEP}{_PROSE_NUM}`?"],
+        )
     if eta_est is None:
         eta_est = 0.96
         defaults_used.append("efficiency_est=0.96 (defaulted)")
