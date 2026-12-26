@@ -13,9 +13,15 @@ _SELF_NAME = "test_repo_hygiene.py"
 _TEXT_SUFFIXES = frozenset({".md", ".py", ".json", ".yaml", ".yml", ".toml", ".csv", ".txt"})
 
 # Build patterns without embedding literal path prefixes that would trip self-scans.
+_URL_RE = re.compile(r"https?://\S+")
 _HOME_PATH_RE = re.compile(
     r"(?:(?:/" + r"(?:Users|home)/[A-Za-z0-9._-]+/)|(?:[A-Za-z]:\\" + r"Users\\[A-Za-z0-9._-]+\\))"
 )
+
+
+def _find_local_home_path(line: str) -> str | None:
+    m = _HOME_PATH_RE.search(_URL_RE.sub("", line))
+    return m.group(0) if m else None
 _SECRET_RES = (
     ("GitHub classic token", re.compile(r"ghp_[A-Za-z0-9]{20,}")),
     ("GitHub fine-grained token", re.compile(r"github_pat_[A-Za-z0-9_]{20,}")),
@@ -70,11 +76,23 @@ def test_no_local_home_paths_in_tracked_files() -> None:
             continue
         text = path.read_text(encoding="utf-8", errors="ignore")
         for idx, line in enumerate(text.splitlines(), 1):
-            m = _HOME_PATH_RE.search(line)
-            if m:
+            match = _find_local_home_path(line)
+            if match is not None:
                 rel = path.relative_to(PROJECT_ROOT).as_posix()
-                hits.append(f"{rel}:{idx}: {m.group(0)}")
+                hits.append(f"{rel}:{idx}: {match}")
     assert hits == [], "Local absolute home paths found in tracked files:\n" + "\n".join(hits[:20])
+
+
+def test_home_path_scan_ignores_http_urls_and_catches_local_paths() -> None:
+    url_line = (
+        "https://www.castrol.com/content/dam/castrol/country-sites-new/en_gb/"
+        "united-kingdom/home/documents/products/castrol-on-immersion-cooling-fluid-dc-15-product-data.pdf"
+    )
+    assert _find_local_home_path(url_line) is None
+    assert _find_local_home_path("/" + "Users/alice/project") is not None
+    assert _find_local_home_path("/" + "home/bob/work") is not None
+    assert _find_local_home_path("file:///" + "Users/alice/project") is not None
+    assert _find_local_home_path("C:\\" + "Users\\alice\\project") is not None
 
 
 def test_no_obvious_secrets_in_tracked_files() -> None:
