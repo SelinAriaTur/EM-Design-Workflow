@@ -1659,7 +1659,10 @@ def test_gate7_hub_web_fail_closed_rendering_and_recommendations(tmp_path: Path)
                     "ncr_tilting_rpm": 25000.0,
                     "ncr_tilting_to_overspeed_ratio": 1.05,
                     "hub_end_belling_growth_m": 0.00008,
+                    "hub_belling_dynamic_closure_pct": 18.0,
+                    "hub_belling_min_running_gap_m": 0.0007,
                     "shrink_fit_combined_sf": 1.60,
+                    "shrink_fit_edge_gapping": False,
                     "low_speed_two_plane_balance_valid": False,
                 }
             ),
@@ -1677,7 +1680,10 @@ def test_gate7_hub_web_fail_closed_rendering_and_recommendations(tmp_path: Path)
                     "ncr_tilting_rpm": 36000.0,
                     "ncr_tilting_to_overspeed_ratio": 1.50,
                     "hub_end_belling_growth_m": 0.00008,
+                    "hub_belling_dynamic_closure_pct": 18.0,
+                    "hub_belling_min_running_gap_m": 0.0007,
                     "shrink_fit_combined_sf": 1.05,
+                    "shrink_fit_edge_gapping": False,
                     "low_speed_two_plane_balance_valid": True,
                 }
             ),
@@ -1686,19 +1692,112 @@ def test_gate7_hub_web_fail_closed_rendering_and_recommendations(tmp_path: Path)
     row_fit_fail = next(i for i in evaluate_gate_7_readiness(pkg_fit_fail) if "Mechanical Containment" in i.gate_item)
     assert row_fit_fail.status == "FAIL"
 
+    # W2: Negative belling and zero shrink-fit SF validate cleanly; zero fit SF fails Gate 7.
+    from pydantic import ValidationError
+    from src.postproc.design_report import MechanicalNvhSummary
+
+    # Y2: Non-finite values on belling / running gap / closure / fit SF are rejected and fail Gate 7.
+    for bad_field in (
+        "hub_end_belling_growth_m",
+        "hub_belling_min_running_gap_m",
+        "hub_belling_dynamic_closure_pct",
+        "shrink_fit_combined_sf",
+    ):
+        for bad_val in (float("nan"), float("inf"), float("-inf")):
+            with pytest.raises(ValidationError):
+                MechanicalNvhSummary.model_validate(
+                    base.mechanical_summary.model_dump() | {bad_field: bad_val}
+                )
+    for bad_field in ("hub_end_belling_growth_m", "hub_belling_min_running_gap_m"):
+        pkg_nan = base.model_copy(
+            update={
+                "geometry": g_web,
+                "mechanical_summary": base.mechanical_summary.model_copy(
+                    update={
+                        "ncr_tilting_rpm": 38000.0,
+                        "ncr_tilting_to_overspeed_ratio": 1.58,
+                        "hub_end_belling_growth_m": 0.00005,
+                        "hub_belling_dynamic_closure_pct": 18.0,
+                        "hub_belling_min_running_gap_m": 0.0007,
+                        "shrink_fit_combined_sf": 1.75,
+                        "shrink_fit_edge_gapping": False,
+                        "low_speed_two_plane_balance_valid": True,
+                        bad_field: float("nan"),
+                    }
+                ),
+            }
+        )
+        row_nan = next(
+            i for i in evaluate_gate_7_readiness(pkg_nan) if "Mechanical Containment" in i.gate_item
+        )
+        assert row_nan.status == "FAIL", f"Expected FAIL for NaN {bad_field}"
+
+    ms_w2 = MechanicalNvhSummary.model_validate(
+        base.mechanical_summary.model_dump()
+        | {
+            "ncr_tilting_rpm": 38000.0,
+            "ncr_tilting_to_overspeed_ratio": 1.58,
+            "hub_end_belling_growth_m": -0.00005,
+            "hub_belling_dynamic_closure_pct": 18.0,
+            "hub_belling_min_running_gap_m": 0.0007,
+            "shrink_fit_combined_sf": 0.0,
+            "shrink_fit_edge_gapping": False,
+            "low_speed_two_plane_balance_valid": True,
+        }
+    )
+    assert ms_w2.hub_end_belling_growth_m == pytest.approx(-0.00005)
+    assert ms_w2.shrink_fit_combined_sf == 0.0
+    row_w2_fail = next(
+        i
+        for i in evaluate_gate_7_readiness(base.model_copy(update={"geometry": g_web, "mechanical_summary": ms_w2}))
+        if "Mechanical Containment" in i.gate_item
+    )
+    assert row_w2_fail.status == "FAIL"
+
+    # W3: Excessive belling (5 mm), edge gapping, closure >= 35%, or running gap < 0.25 mm all FAIL.
+    pass_web_fields = dict(
+        ncr_tilting_rpm=38000.0,
+        ncr_tilting_to_overspeed_ratio=1.58,
+        hub_end_belling_growth_m=0.000075,
+        hub_belling_dynamic_closure_pct=20.0,
+        hub_belling_min_running_gap_m=0.0007,
+        shrink_fit_combined_sf=1.75,
+        shrink_fit_edge_gapping=False,
+        low_speed_two_plane_balance_valid=False,
+    )
+    for bad_upd in (
+        {"hub_end_belling_growth_m": 0.005},
+        {"shrink_fit_edge_gapping": True},
+        {"hub_belling_dynamic_closure_pct": 39.1},
+        {"hub_belling_min_running_gap_m": 0.0001},
+    ):
+        pkg_w3 = base.model_copy(
+            update={
+                "geometry": g_web,
+                "mechanical_summary": base.mechanical_summary.model_copy(update=pass_web_fields | bad_upd),
+            }
+        )
+        row_w3 = next(i for i in evaluate_gate_7_readiness(pkg_w3) if "Mechanical Containment" in i.gate_item)
+        assert row_w3.status == "FAIL", f"Expected FAIL for {bad_upd}"
+
+    # W11: Missing low_speed_two_plane_balance_valid on hub_web geometry holds Gate 7 PENDING.
+    pkg_w11 = base.model_copy(
+        update={
+            "geometry": g_web,
+            "mechanical_summary": base.mechanical_summary.model_copy(
+                update=pass_web_fields | {"low_speed_two_plane_balance_valid": None}
+            ),
+        }
+    )
+    row_w11 = next(i for i in evaluate_gate_7_readiness(pkg_w11) if "Mechanical Containment" in i.gate_item)
+    assert row_w11.status == "PENDING"
+    assert "bal=PENDING" in row_w11.measured
+
     # All valid -> PASS + rendered in MD (and PDF if reportlab available)
     pkg_pass = base.model_copy(
         update={
             "geometry": g_web,
-            "mechanical_summary": base.mechanical_summary.model_copy(
-                update={
-                    "ncr_tilting_rpm": 38000.0,
-                    "ncr_tilting_to_overspeed_ratio": 1.58,
-                    "hub_end_belling_growth_m": 0.000075,
-                    "shrink_fit_combined_sf": 1.75,
-                    "low_speed_two_plane_balance_valid": False,
-                }
-            ),
+            "mechanical_summary": base.mechanical_summary.model_copy(update=pass_web_fields),
         }
     )
     row_pass = next(i for i in evaluate_gate_7_readiness(pkg_pass) if "Mechanical Containment" in i.gate_item)
@@ -1714,7 +1813,7 @@ def test_gate7_hub_web_fail_closed_rendering_and_recommendations(tmp_path: Path)
     if pdf_out is not None:
         assert pdf_out.is_file()
 
-    # Recommendation triggers for tilting, 2-plane balancing, and combined shrink-fit SF
+    # Recommendation triggers for tilting, 2-plane balancing, combined shrink-fit SF, and edge gapping.
     recs = generate_engineering_recommendations(
         RecommendationContext(
             rotor_type="spm_halbach",
@@ -1752,6 +1851,7 @@ def test_gate7_hub_web_fail_closed_rendering_and_recommendations(tmp_path: Path)
             has_hub_web=True,
             ncr_tilting_to_overspeed_ratio=1.15,
             shrink_fit_combined_sf=1.18,
+            shrink_fit_edge_gapping=True,
             low_speed_two_plane_balance_valid=False,
         )
     )
@@ -1759,3 +1859,4 @@ def test_gate7_hub_web_fail_closed_rendering_and_recommendations(tmp_path: Path)
     assert any("tilting" in t.lower() for t in titles)
     assert any("high-speed trim balancing" in t.lower() for t in titles)
     assert any("torque-plus-bending shrink-fit" in t.lower() for t in titles)
+    assert any("edge lift-off" in t.lower() for t in titles)

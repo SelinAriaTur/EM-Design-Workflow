@@ -460,6 +460,7 @@ def test_walk_all_22_prompts_exactly_once_in_order(
     (proj / "docs" / "gate7_audit.md").write_text(
         f"# Final Audit\nSummary SHA-256: `{summary_sha}`\n", encoding="utf-8"
     )
+    _seed_final_image_manifest_with_dxf(proj, mode="final")
 
     final_rep = st.collect_status(proj)
     assert final_rep["next_prompt_id"] is None
@@ -784,6 +785,45 @@ def test_locked_curve_coverage_flags_frequency_and_temperature_gaps(tmp_path: Pa
     assert any("test_mag_demag.csv" in f for f in rep["engineering_flags"])
 
 
+def _seed_final_image_manifest_with_dxf(proj: Path, *, mode: str = "final") -> Path:
+    import hashlib
+    from src.cad.render_manifest import canonical_dxf_hash
+
+    dxf_dir = proj / "docs" / "deliverables" / "cad" / "dxf"
+    dxf_dir.mkdir(parents=True, exist_ok=True)
+    dxf_path = dxf_dir / "motor_cross_section_2d.dxf"
+    dxf_path.write_text("0\nSECTION\n2\nENTITIES\n0\nENDSEC\n0\nEOF\n", encoding="utf-8")
+    dxf_hash = canonical_dxf_hash(dxf_path)
+    render_dir = proj / "docs" / "deliverables" / "cad" / "render"
+    render_dir.mkdir(parents=True, exist_ok=True)
+    png = render_dir / "motor_cross_section_2d_coloured.png"
+    png_bytes = b"\x89PNG\r\n\x1a\n" + b"0" * 32
+    png.write_bytes(png_bytes)
+    img_sha = hashlib.sha256(png_bytes).hexdigest()
+    manifest = render_dir / "image_manifest.json"
+    manifest.write_text(
+        json.dumps(
+            {
+                "schema_version": "1.0",
+                "mode": mode,
+                "cad_vs_fea_parity_passed": True,
+                "magnet_angles_verified": True,
+                "images": {
+                    png.name: {
+                        "kind": "2d",
+                        "mode": mode,
+                        "script": "scripts/render_cad.py",
+                        "image_sha256": img_sha,
+                        "source_cad_hashes": {"dxf/motor_cross_section_2d.dxf": dxf_hash},
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    return manifest
+
+
 def test_deliverables_summary_cad_manifest_and_envelope_plot_checks(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -888,6 +928,7 @@ def test_deliverables_summary_cad_manifest_and_envelope_plot_checks(
         ),
         encoding="utf-8",
     )
+    _seed_final_image_manifest_with_dxf(proj, mode="final")
     rep_pass = st.collect_status(proj)
     assert rep_pass["gate_auto_passed"][7] is True
     assert not any("magnetic saturation:" in f for f in rep_pass["engineering_flags"])
@@ -1078,6 +1119,7 @@ def test_s5_status_waiver_accepted_validation(tmp_path: Path) -> None:
         ),
         encoding="utf-8",
     )
+    _seed_final_image_manifest_with_dxf(proj, mode="final")
     res_ok = st._inspect_deliverables_summary(proj)
     assert res_ok["gate7_hold_reasons"] == []
     assert res_ok["waiver_accepted_items"] == ["Inverter"]
@@ -1272,9 +1314,60 @@ def test_t4_gate7_holds_on_missing_or_null_clash_and_missing_audit_hash(tmp_path
     res_no_hash = st._inspect_deliverables_summary(proj)
     assert any("missing a Summary SHA-256 hash" in r for r in res_no_hash["gate7_hold_reasons"])
 
-    # 4. Matching Summary SHA-256 + assembly_interference_passed=True clears all holds
+    # 4. Matching Summary SHA-256 + assembly_interference_passed=True + final image manifest clears all holds
     actual_sha = hashlib.sha256(summary_path.read_bytes()).hexdigest()
     audit_path.write_text(f"# Gate 7 Audit\nSummary SHA-256: `{actual_sha}`\n", encoding="utf-8")
+    _seed_final_image_manifest_with_dxf(proj, mode="final")
     res_ok = st._inspect_deliverables_summary(proj)
     assert res_ok["cad_failed"] is False
+    assert res_ok["cad_images_failed"] is False
     assert res_ok["gate7_hold_reasons"] == []
+
+
+def test_x3_status_holds_gate7_on_missing_draft_or_stale_cad_images(tmp_path: Path) -> None:
+    """X3: status.py wires render_cad --check (mode='final') into Gate 7 [auto]."""
+    proj = _seed_project(tmp_path, "x3_images")
+    deliv = proj / "docs" / "deliverables"
+    deliv.mkdir(parents=True, exist_ok=True)
+    summary_path = deliv / "design_package_summary.json"
+    summary_path.write_text(
+        json.dumps(
+            {
+                "gate7_checklist": [{"gate_item": "CAD", "status": "PASS"}],
+                "cad_manifest": {
+                    "step_roundtrip_passed": True,
+                    "dxf_check_passed": True,
+                    "assembly_interference_passed": True,
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    # 1. Missing image_manifest.json -> holds Gate 7
+    res_miss = st._inspect_deliverables_summary(proj)
+    assert res_miss["cad_images_failed"] is True
+    assert any("image_manifest.json" in r for r in res_miss["gate7_hold_reasons"])
+
+    # 2. Draft image_manifest.json -> holds Gate 7
+    _seed_final_image_manifest_with_dxf(proj, mode="draft")
+    res_draft = st._inspect_deliverables_summary(proj)
+    assert res_draft["cad_images_checked"] is True
+    assert res_draft["cad_images_failed"] is True
+    assert any("draft" in r.lower() for r in res_draft["gate7_hold_reasons"])
+
+    # 3. Final image_manifest.json with matching DXF hash -> passes
+    _seed_final_image_manifest_with_dxf(proj, mode="final")
+    res_ok = st._inspect_deliverables_summary(proj)
+    assert res_ok["cad_images_failed"] is False
+    assert res_ok["gate7_hold_reasons"] == []
+
+    # 4. Stale DXF geometry -> holds Gate 7
+    dxf_path = proj / "docs" / "deliverables" / "cad" / "dxf" / "motor_cross_section_2d.dxf"
+    dxf_path.write_text(
+        "0\nSECTION\n2\nENTITIES\n0\nCIRCLE\n8\nHOUSING_ENV\n10\n0.0\n20\n0.0\n40\n99.0\n0\nENDSEC\n0\nEOF\n",
+        encoding="utf-8",
+    )
+    res_stale = st._inspect_deliverables_summary(proj)
+    assert res_stale["cad_images_failed"] is True
+    assert any("Stale image" in r for r in res_stale["gate7_hold_reasons"])

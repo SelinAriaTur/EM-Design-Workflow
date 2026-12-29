@@ -893,6 +893,133 @@ def test_compute_bulk_tooth_yoke_b_steel_ignores_corner_spike() -> None:
     assert res_bh.b_yoke_bulk_t == pytest.approx(b_yoke_steel_true, rel=1e-3)
 
 
+def test_compute_bulk_tooth_yoke_requires_labels_and_catches_parallel_slot_root() -> None:
+    """X1: Missing region_labels raises; slot elements excluded; radial bands catch narrow tooth root."""
+    import numpy as np
+    from src.fea.em_analysis import check_magnetic_saturation_limits, compute_bulk_tooth_yoke_b_steel
+
+    k_st = 1.0
+    num_slots = 12
+    r_in = 0.060
+    r_out = 0.080
+    r_yoke_in = 0.082
+    r_yoke_out = 0.092
+
+    # 1. Parallel-slot stator: tooth width grows linearly with radius so B_r(r) drops from
+    #    2.30 T at the narrow root to 1.30 T at the wide root (whole-tooth area avg ~1.79 T < 2.15 T knee).
+    centroids: list[tuple[float, float]] = []
+    areas: list[float] = []
+    b_xy: list[tuple[float, float]] = []
+    labels: list[str] = []
+
+    n_bands = 10
+    radii_pts = np.linspace(r_in + 0.001, r_out - 0.001, n_bands)
+    b_root = 2.30
+    b_top = 1.30
+    for k in range(num_slots):
+        th = k * (2.0 * math.pi / num_slots)
+        for r in radii_pts:
+            frac = (float(r) - (r_in + 0.001)) / ((r_out - 0.001) - (r_in + 0.001))
+            # Area proportional to tooth width (~1/B_r for constant flux) -> whole-tooth avg ~1.70-1.79 T
+            b_r = b_root + frac * (b_top - b_root)
+            area = 1.0e-5 * (b_root / b_r)
+            centroids.append((float(r) * math.cos(th), float(r) * math.sin(th)))
+            areas.append(area)
+            b_xy.append((b_r * math.cos(th), b_r * math.sin(th)))
+            labels.append("tooth")
+
+        # Add zero-field slot elements inside the same radial band (must be ignored by region_labels).
+        th_slot = th + math.pi / num_slots
+        for r in radii_pts:
+            centroids.append((float(r) * math.cos(th_slot), float(r) * math.sin(th_slot)))
+            areas.append(2.0e-5)
+            b_xy.append((0.0, 0.0))
+            labels.append("slot")
+
+    # Yoke elements
+    for deg in range(1, 360, 2):
+        th = math.radians(deg)
+        r = 0.087
+        centroids.append((r * math.cos(th), r * math.sin(th)))
+        areas.append(1.5e-5)
+        b_xy.append((-1.5 * math.sin(th), 1.5 * math.cos(th)))
+        labels.append("yoke")
+
+    # Omitting region_labels must raise ValueError.
+    with pytest.raises(ValueError, match="region_labels is required"):
+        compute_bulk_tooth_yoke_b_steel(
+            centroids,
+            areas,
+            b_xy,
+            num_slots=num_slots,
+            r_tooth_body_inner_m=r_in,
+            r_tooth_body_outer_m=r_out,
+            r_yoke_inner_m=r_yoke_in,
+            r_yoke_outer_m=r_yoke_out,
+            k_st=k_st,
+        )
+
+    res = compute_bulk_tooth_yoke_b_steel(
+        centroids,
+        areas,
+        b_xy,
+        num_slots=num_slots,
+        r_tooth_body_inner_m=r_in,
+        r_tooth_body_outer_m=r_out,
+        r_yoke_inner_m=r_yoke_in,
+        r_yoke_outer_m=r_yoke_out,
+        k_st=k_st,
+        tooth_radial_bins=10,
+        region_labels=labels,
+    )
+    assert res.n_tooth_radial_bins_used == 10
+    assert res.b_tooth_bulk_t == pytest.approx(2.30, rel=1e-3)
+    assert res.b_yoke_bulk_t == pytest.approx(1.50, rel=1e-3)
+
+    sat = check_magnetic_saturation_limits(
+        b_tooth_t=res.b_tooth_bulk_t,
+        b_yoke_t=res.b_yoke_bulk_t,
+        b_saturation_knee_t=2.15,
+    )
+    assert sat.exceeds_knee is True
+    assert sat.requires_human_confirmation is True
+
+    # Invalid tooth_radial_bins raises.
+    with pytest.raises(ValueError, match="tooth_radial_bins"):
+        compute_bulk_tooth_yoke_b_steel(
+            centroids,
+            areas,
+            b_xy,
+            num_slots=num_slots,
+            r_tooth_body_inner_m=r_in,
+            r_tooth_body_outer_m=r_out,
+            r_yoke_inner_m=r_yoke_in,
+            r_yoke_outer_m=r_yoke_out,
+            k_st=k_st,
+            tooth_radial_bins=0,
+            region_labels=labels,
+        )
+
+    # Pure uniform tooth with slot dilution check: 2.20 T tooth + 0 T slot recovers 2.20 T exactly.
+    c_u = [(0.070, 0.0), (0.070 * math.cos(math.pi / 6), 0.070 * math.sin(math.pi / 6)), (0.087, 0.0)]
+    a_u = [1.0e-5, 1.2e-5, 1.5e-5]
+    b_u = [(2.20, 0.0), (0.0, 0.0), (0.0, 1.60)]
+    l_u = ["tooth", "slot", "yoke"]
+    res_u = compute_bulk_tooth_yoke_b_steel(
+        c_u,
+        a_u,
+        b_u,
+        num_slots=num_slots,
+        r_tooth_body_inner_m=r_in,
+        r_tooth_body_outer_m=r_out,
+        r_yoke_inner_m=r_yoke_in,
+        r_yoke_outer_m=r_yoke_out,
+        k_st=1.0,
+        region_labels=l_u,
+    )
+    assert res_u.b_tooth_bulk_t == pytest.approx(2.20, rel=1e-6)
+
+
 def test_compute_duty_cycle_lut_currents_field_weakening_and_infeasible() -> None:
     """Gap 2: High-speed FW point returns higher current than id=0 formula; infeasible point raises."""
     import numpy as np

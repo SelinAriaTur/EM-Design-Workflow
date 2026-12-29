@@ -63,6 +63,7 @@ class SectionBulkFluxDensityResult:
     n_tooth_elements_used: int
     n_yoke_elements_used: int
     n_yoke_bins_used: int
+    n_tooth_radial_bins_used: int = 1
 
 
 @dataclass(frozen=True)
@@ -1696,15 +1697,20 @@ def compute_bulk_tooth_yoke_b_steel(
     bh_b_steel_t: Sequence[float] | None = None,
     tooth_center_offset_rad: float = 0.0,
     yoke_angular_bin_deg: float = 2.0,
+    tooth_radial_bins: int = 10,
     region_labels: Sequence[str] | None = None,
 ) -> SectionBulkFluxDensityResult:
     """Compute area-weighted bulk tooth (radial) and yoke (tangential) B_steel peaks.
 
-    Converts ``B_gross`` to ``B_steel`` per element using solver-exported ``h_xy_a_m``,
-    or by inverting a supplied ``(bh_h_a_m, bh_b_steel_t)`` curve (with vacuum slope
+    ``region_labels`` is required (``"tooth"`` / ``"yoke"`` per element) so that
+    non-iron slot/air elements cannot enter tooth or yoke averages. Converts
+    ``B_gross`` to ``B_steel`` per element using solver-exported ``h_xy_a_m``, or by
+    inverting a supplied ``(bh_h_a_m, bh_b_steel_t)`` curve (with vacuum slope
     ``MU_0`` above ``bh_b_steel_t[-1]``), or falling back to ``B_gross / k_st``.
-    For teeth, averages the radial component ``B_r`` over each tooth body away from
-    tips/roots. For the yoke, averages the tangential component ``B_theta`` across
+    For teeth, averages the radial component ``B_r`` inside narrow radial bands
+    (``tooth_radial_bins``) per tooth body away from tips/roots so tapered teeth
+    in parallel-slot stators do not hide narrow-root saturation behind a whole-tooth
+    average. For the yoke, averages the tangential component ``B_theta`` across
     the yoke depth inside narrow angular bins. Returns the maximum section average
     across all populated sections/bins and rotor steps (single-element maxima are
     reported separately for diagnostics only).
@@ -1725,6 +1731,13 @@ def compute_bulk_tooth_yoke_b_steel(
         )
     if not (0.0 < yoke_angular_bin_deg <= 30.0):
         raise ValueError(f"yoke_angular_bin_deg must be in (0, 30], got {yoke_angular_bin_deg}")
+    if tooth_radial_bins < 1:
+        raise ValueError(f"tooth_radial_bins must be >= 1, got {tooth_radial_bins}")
+    if region_labels is None:
+        raise ValueError(
+            "region_labels is required so non-iron slot/air elements cannot enter "
+            "tooth/yoke averages; pass 'tooth'/'yoke' labels per element."
+        )
 
     xy = np.asarray(centroids_xy_m, dtype=float)
     areas = np.asarray(elem_areas_m2, dtype=float)
@@ -1801,23 +1814,19 @@ def compute_bulk_tooth_yoke_b_steel(
     cos_t = np.cos(theta)
     sin_t = np.sin(theta)
 
-    if region_labels is not None:
-        if len(region_labels) != n_elem:
-            raise ValueError(f"region_labels length {len(region_labels)} != {n_elem}.")
-        labels_arr = np.asarray([str(lbl).strip().lower() for lbl in region_labels], dtype=object)
-        tooth_mask = (
-            (radii >= r_tooth_body_inner_m)
-            & (radii <= r_tooth_body_outer_m)
-            & (labels_arr == "tooth")
-        )
-        yoke_mask = (
-            (radii >= r_yoke_inner_m)
-            & (radii <= r_yoke_outer_m)
-            & (labels_arr == "yoke")
-        )
-    else:
-        tooth_mask = (radii >= r_tooth_body_inner_m) & (radii <= r_tooth_body_outer_m)
-        yoke_mask = (radii >= r_yoke_inner_m) & (radii <= r_yoke_outer_m)
+    if len(region_labels) != n_elem:
+        raise ValueError(f"region_labels length {len(region_labels)} != {n_elem}.")
+    labels_arr = np.asarray([str(lbl).strip().lower() for lbl in region_labels], dtype=object)
+    tooth_mask = (
+        (radii >= r_tooth_body_inner_m)
+        & (radii <= r_tooth_body_outer_m)
+        & (labels_arr == "tooth")
+    )
+    yoke_mask = (
+        (radii >= r_yoke_inner_m)
+        & (radii <= r_yoke_outer_m)
+        & (labels_arr == "yoke")
+    )
 
     tooth_idx = np.flatnonzero(tooth_mask)
     yoke_idx = np.flatnonzero(yoke_mask)
@@ -1831,7 +1840,14 @@ def compute_bulk_tooth_yoke_b_steel(
         ((theta[tooth_idx] - tooth_center_offset_rad + 0.5 * slot_pitch) % (2.0 * math.pi)) / slot_pitch
     ).astype(int)
     tooth_bins_all = np.clip(tooth_bins_all, 0, num_slots - 1)
-    unique_tooth_bins = np.unique(tooth_bins_all)
+    r_span = r_tooth_body_outer_m - r_tooth_body_inner_m
+    r_bins_all = np.floor(
+        ((radii[tooth_idx] - r_tooth_body_inner_m) / r_span) * tooth_radial_bins
+    ).astype(int)
+    r_bins_all = np.clip(r_bins_all, 0, tooth_radial_bins - 1)
+    tooth_pair_ids = tooth_bins_all * tooth_radial_bins + r_bins_all
+    unique_tooth_pairs = np.unique(tooth_pair_ids)
+    unique_tooth_r_bins = np.unique(r_bins_all)
     tooth_areas = areas[tooth_idx]
     tooth_cos = cos_t[tooth_idx]
     tooth_sin = sin_t[tooth_idx]
@@ -1845,7 +1861,7 @@ def compute_bulk_tooth_yoke_b_steel(
     yoke_cos = cos_t[yoke_idx]
     yoke_sin = sin_t[yoke_idx]
 
-    tooth_bin_masks = [tooth_bins_all == b for b in unique_tooth_bins]
+    tooth_bin_masks = [tooth_pair_ids == pid for pid in unique_tooth_pairs]
     tooth_bin_area_sums = [float(np.sum(tooth_areas[m])) for m in tooth_bin_masks]
     yoke_bin_masks = [yoke_bins_all == b for b in unique_yoke_bins]
     yoke_bin_area_sums = [float(np.sum(yoke_areas[m])) for m in yoke_bin_masks]
@@ -1888,6 +1904,7 @@ def compute_bulk_tooth_yoke_b_steel(
         n_tooth_elements_used=int(tooth_idx.size),
         n_yoke_elements_used=int(yoke_idx.size),
         n_yoke_bins_used=int(unique_yoke_bins.size),
+        n_tooth_radial_bins_used=int(unique_tooth_r_bins.size),
     )
 
 

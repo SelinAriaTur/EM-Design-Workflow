@@ -1048,3 +1048,476 @@ def test_shrink_fit_combined_load_bending_edge_gapping_and_fretting() -> None:
     assert high_bend.fretting_risk_flagged is True
     assert high_bend.passed is False
     assert any("Dissimilar material" in n for n in high_bend.fretting_notes)
+
+
+def test_w1_and_w12_belling_web_plane_closure_and_shaft_web_contact() -> None:
+    """W1 & W12: Belling catches peak/web-plane closure > 35% and lost shaft-web contact."""
+    from src.mechanics.rotor_mechanics import evaluate_hub_axial_growth_profile
+
+    base = dict(
+        r_shaft_in_m=0.010,
+        r_shaft_out_m=0.022,
+        r_hub_in_m=0.036,
+        r_hub_out_m=0.042,
+        r_mag_out_m=0.052,
+        r_sleeve_out_m=0.055,
+        stack_length_m=0.140,
+        radial_interference_m=0.00024,
+        web_thickness_m=0.020,
+        web_count=1,
+        t_cold_c=-30.0,
+        t_hot_c=180.0,
+        n_max_rpm=20000.0,
+        n_overspeed_rpm=24000.0,
+        hub_density_kg_m3=4430.0,
+        hub_youngs_modulus_pa=1.14e11,
+        hub_poisson=0.34,
+        hub_cte_per_k=8.6e-6,
+        mag_density_kg_m3=8300.0,
+        mag_youngs_modulus_pa=1.40e11,
+        mag_poisson=0.24,
+        mag_cte_per_k=1.3e-5,
+        sleeve_density_kg_m3=1580.0,
+        sleeve_e_hoop_pa=160.0e9,
+        sleeve_e_radial_pa=9.5e9,
+        sleeve_nu_theta_r=0.28,
+        sleeve_cte_hoop_per_k=-2.0e-7,
+        sleeve_cte_radial_per_k=3.2e-5,
+        shaft_density_kg_m3=7800.0,
+        shaft_youngs_modulus_pa=2.05e11,
+        shaft_poisson=0.30,
+        shaft_cte_per_k=1.15e-5,
+        stator_bore_sleeve_thickness_m=0.0003,
+        shaft_hub_interference_m=0.00005,
+        g_mech_nominal_m=0.0011,
+    )
+    res_web_peak = evaluate_hub_axial_growth_profile(**base)
+    c_hot = next(c for c in res_web_peak.corners if c.corner_name == "hot_overspeed")
+    # With positive shaft-hub interference + thermal mismatch, peak radial expansion can exceed end.
+    assert c_hot.u_sleeve_out_max_m >= c_hot.u_sleeve_out_end_m
+    assert c_hot.max_dynamic_closure_pct is not None and c_hot.end_dynamic_closure_pct is not None
+    assert c_hot.max_dynamic_closure_pct >= c_hot.end_dynamic_closure_pct
+    assert res_web_peak.max_dynamic_closure_pct == pytest.approx(
+        max(c.max_dynamic_closure_pct for c in res_web_peak.corners if c.max_dynamic_closure_pct is not None)
+    )
+    # Specifically construct a case where web plane strictly exceeds 35% while end stays below 35%.
+    res_strict = evaluate_hub_axial_growth_profile(
+        **(base | {"shaft_hub_interference_m": 0.00022, "g_mech_nominal_m": 0.00080, "radial_interference_m": 0.00010, "t_hot_c": 40.0, "n_overspeed_rpm": 10000.0, "n_max_rpm": 8000.0})
+    )
+    c_st = next(c for c in res_strict.corners if c.corner_name == "hot_overspeed")
+    assert c_st.u_sleeve_out_web_m > c_st.u_sleeve_out_end_m
+    assert c_st.max_dynamic_closure_pct is not None and c_st.end_dynamic_closure_pct is not None
+    assert c_st.end_dynamic_closure_pct < 35.0 < c_st.max_dynamic_closure_pct
+    assert res_strict.passed is False
+    assert any("web/peak" in v for v in res_strict.violations)
+
+    # W12a: Zero shaft-web interference under overspeed -> shaft-web contact lost and fails audit.
+    res_no_fit = evaluate_hub_axial_growth_profile(
+        **(base | {"shaft_hub_interference_m": 0.0, "radial_interference_m": 0.0, "n_overspeed_rpm": 35000.0, "n_max_rpm": 30000.0, "g_mech_nominal_m": 0.002})
+    )
+    assert res_no_fit.min_p_shaft_web_pa is not None
+    assert res_no_fit.min_p_shaft_web_pa <= 0.0
+    assert res_no_fit.passed is False
+    assert any("shaft-web contact lost" in v for v in res_no_fit.violations)
+
+
+def test_w4_and_w12b_multi_web_seat_bending_and_standstill_edge_pressure() -> None:
+    """W4: Multi-web bending uses per-seat length; W12b: standstill pressure included in p_edge_max."""
+    from src.cad.geometry_model import build_cad_geometry_from_config
+    from src.config_adapters import build_shaft_hub_shrink_fit_kwargs
+    from src.config_loader import load_design_requirements
+    from src.mechanics.rotor_mechanics import evaluate_shrink_fit_combined_load, evaluate_shrink_fits
+
+    t_web = 0.012
+    common = dict(
+        r_inner_id_m=0.010,
+        r_interface_m=0.022,
+        r_outer_od_m=0.036,
+        radial_interference_m=0.000045,
+        t_cold_c=-20.0,
+        t_hot_c=160.0,
+        inner_density_kg_m3=7800.0,
+        inner_e_pa=2.05e11,
+        inner_poisson=0.30,
+        inner_cte_per_k=1.15e-5,
+        inner_yield_pa=1.20e9,
+        outer_density_kg_m3=4430.0,
+        outer_e_pa=1.14e11,
+        outer_poisson=0.34,
+        outer_cte_per_k=8.6e-6,
+        outer_yield_pa=880e6,
+        t_sc_pk_nm=400.0,
+        n_overspeed_rpm=28000.0,
+        mu_friction=0.15,
+    )
+    summed_wrong = evaluate_shrink_fit_combined_load(
+        **common, fit_length_m=2.0 * t_web, seat_count=1, m_bend_nm=200.0, f_radial_n=1000.0
+    )
+    twin_per_seat = evaluate_shrink_fit_combined_load(
+        **common, fit_length_m=2.0 * t_web, seat_count=2, m_bend_nm=200.0, f_radial_n=1000.0
+    )
+    single_per_seat = evaluate_shrink_fit_combined_load(
+        **(common | {"t_sc_pk_nm": 200.0}),
+        fit_length_m=t_web,
+        seat_count=1,
+        m_bend_nm=200.0,
+        f_radial_n=1000.0,
+    )
+    # Y1: m_bend_nm and f_radial_n are per-seat (per-web) loads matching evaluate_unbalance_and_balancing().
+    # Twin webs with seat_length = t_web give 4x bending pressure and 2x radial shear of summed length 2*t_web.
+    assert twin_per_seat.delta_p_bend_edge_pa == pytest.approx(4.0 * summed_wrong.delta_p_bend_edge_pa, rel=1e-9)
+    assert twin_per_seat.tau_radial_shear_pa == pytest.approx(2.0 * summed_wrong.tau_radial_shear_pa, rel=1e-9)
+    assert twin_per_seat.delta_p_bend_edge_pa == pytest.approx(single_per_seat.delta_p_bend_edge_pa, rel=1e-9)
+    assert twin_per_seat.tau_radial_shear_pa == pytest.approx(single_per_seat.tau_radial_shear_pa, rel=1e-9)
+
+    # Chain evaluate_unbalance_and_balancing() per-web outputs directly into evaluate_shrink_fit_combined_load().
+    from src.mechanics.rotor_mechanics import (
+        evaluate_hub_web_stiffness,
+        evaluate_unbalance_and_balancing,
+    )
+
+    k_twin = evaluate_hub_web_stiffness(
+        r_shaft_out_m=0.022,
+        r_hub_in_m=0.036,
+        web_thickness_m=t_web,
+        web_youngs_modulus_pa=1.14e11,
+        web_poisson=0.34,
+        web_count=2,
+        web_axial_spacing_m=0.060,
+    )
+    unb = evaluate_unbalance_and_balancing(
+        bearing_span_m=0.24,
+        bearing_radial_stiffness_n_m=2.0e8,
+        shaft_outer_diameter_m=0.044,
+        shaft_inner_diameter_m=0.020,
+        shaft_youngs_modulus_pa=2.05e11,
+        shaft_density_kg_m3=7800.0,
+        rotor_body_mass_kg=5.0,
+        rotor_polar_inertia_kg_m2=0.012,
+        rotor_transverse_inertia_kg_m2=0.015,
+        hub_length_m=0.14,
+        correction_plane_span_m=0.11,
+        r_hub_in_m=0.036,
+        web_stiffness=k_twin,
+        web_yield_strength_pa=880e6,
+        n_max_rpm=20000.0,
+        n_overspeed_rpm=28000.0,
+    )
+    f_web_max = max(c.web_radial_force_n for c in unb.cases)
+    m_web_max = max(c.web_tilting_moment_nm for c in unb.cases)
+    chained = evaluate_shrink_fit_combined_load(
+        **common,
+        fit_length_m=2.0 * t_web,
+        seat_count=2,
+        m_bend_nm=m_web_max,
+        f_radial_n=f_web_max,
+    )
+    assert chained.delta_p_bend_edge_pa == pytest.approx(
+        6.0 * m_web_max / (math.pi * common["r_interface_m"] * t_web**2), rel=1e-9
+    )
+    assert chained.tau_radial_shear_pa == pytest.approx(
+        f_web_max / (math.pi * common["r_interface_m"] * t_web), rel=1e-9
+    )
+
+    # Adapter propagates seat_count == hub_web_count.
+    cfg = load_design_requirements(Path(__file__).resolve().parents[1] / "config" / "design_requirements.example.json")
+    geom_twin = build_cad_geometry_from_config(
+        cfg=cfg,
+        pole_pairs=3,
+        num_slots=36,
+        stator_outer_diameter_m=0.186,
+        stator_inner_diameter_m=0.1088,
+        rotor_outer_diameter_m=0.106,
+        rotor_inner_diameter_m=0.0755,
+        active_stack_length_m=0.15,
+        slot_opening_m=0.0024,
+        tooth_tip_height_m=0.0012,
+        slot_body_height_m=0.0218,
+        tooth_width_m=0.0052,
+        magnet_thickness_m=0.009,
+        sleeve_thickness_m=0.002,
+        shaft_outer_diameter_m=0.048,
+        rotor_shaft_interface_type="hub_web",
+        hub_web_axial_thickness_m=0.012,
+        hub_web_count=2,
+        hub_web_axial_spacing_m=0.060,
+    )
+    sf_kw = build_shaft_hub_shrink_fit_kwargs(cfg, geom_twin, radial_interference_m=2.5e-5, t_sc_pk_nm=500.0)
+    assert sf_kw["seat_count"] == 2
+
+    # W12b: Standstill pressure (0 rpm) is higher than overspeed pressure and governs p_edge_max_pa.
+    axi = evaluate_shrink_fits(**common, fit_length_m=t_web)
+    assert axi.p_contact_cold_static_pa is not None
+    assert axi.p_contact_hot_static_pa is not None
+    p_ov_max = max(axi.p_contact_cold_pa, axi.p_contact_hot_pa)
+    p_st_max = max(axi.p_contact_cold_static_pa, axi.p_contact_hot_static_pa)
+    assert p_st_max > p_ov_max
+    comb_0 = evaluate_shrink_fit_combined_load(**common, fit_length_m=t_web, m_bend_nm=0.0, edge_concentration_factor=1.5)
+    assert comb_0.p_edge_max_pa == pytest.approx(1.5 * p_st_max, rel=1e-9)
+    assert comb_0.p_edge_max_pa > 1.5 * p_ov_max
+
+
+def test_w5_w6_w8_w9_coupled_rotordynamics_overhang_explicit_k_cad_step_and_stiff_modes() -> None:
+    """W5 overhang, W6 no double-count, W8 CAD step length, W9 stiff-rotor modes."""
+    from src.cad.geometry_model import build_cad_geometry_from_config
+    from src.config_adapters import build_hub_web_rotordynamics_kwargs
+    from src.config_loader import load_design_requirements
+    from src.mechanics.rotor_mechanics import (
+        evaluate_coupled_rotor_rotordynamics,
+        evaluate_hub_web_stiffness,
+    )
+
+    # W6: Explicit total (K_r, K_theta) with web_count=2 matches web_stiffness=ws identically.
+    ws = evaluate_hub_web_stiffness(
+        r_shaft_out_m=0.022,
+        r_hub_in_m=0.040,
+        web_thickness_m=0.012,
+        web_youngs_modulus_pa=1.10e11,
+        web_poisson=0.33,
+        web_count=2,
+        web_axial_spacing_m=0.080,
+    )
+    common_rd = dict(
+        bearing_span_m=0.24,
+        bearing_radial_stiffness_n_m=2.0e8,
+        shaft_outer_diameter_m=0.044,
+        shaft_inner_diameter_m=0.016,
+        shaft_youngs_modulus_pa=2.05e11,
+        shaft_density_kg_m3=7800.0,
+        rotor_body_mass_kg=5.0,
+        rotor_polar_inertia_kg_m2=0.012,
+        rotor_transverse_inertia_kg_m2=0.015,
+        n_overspeed_rpm=24000.0,
+    )
+    rd_ws = evaluate_coupled_rotor_rotordynamics(**common_rd, web_stiffness=ws)
+    rd_exp = evaluate_coupled_rotor_rotordynamics(
+        **common_rd,
+        web_k_radial_n_m=ws.k_radial_n_m,
+        web_k_tilting_nm_rad=ws.k_tilting_nm_rad,
+        web_count=2,
+        web_axial_spacing_m=0.080,
+    )
+    assert rd_exp.n_cr_trans_bw_rpm == pytest.approx(rd_ws.n_cr_trans_bw_rpm, rel=1e-9)
+    assert rd_exp.n_cr_tilting_bw_rpm == pytest.approx(rd_ws.n_cr_tilting_bw_rpm, rel=1e-9)
+    assert rd_exp.n_cr_tilting_fw_rpm == pytest.approx(rd_ws.n_cr_tilting_fw_rpm, rel=1e-9)
+
+    with pytest.raises(ValueError, match="parallel-axis"):
+        evaluate_coupled_rotor_rotordynamics(
+            **common_rd,
+            web_k_radial_n_m=ws.k_radial_n_m,
+            web_k_tilting_nm_rad=0.1 * ws.k_tilting_nm_rad,
+            web_count=2,
+            web_axial_spacing_m=0.080,
+        )
+
+    # W5: Overhang significantly lowers critical speed and matches cantilever shaft reference
+    #     to < 0.1% in the rigid-web, small-rotary-inertia, massless-shaft limit.
+    rd_cant_massless = evaluate_coupled_rotor_rotordynamics(
+        **(
+            common_rd
+            | {
+                "overhang_length_m": 0.09,
+                "rigid_attachment": True,
+                "shaft_density_kg_m3": 1e-6,
+                "rotor_polar_inertia_kg_m2": 1e-6,
+                "rotor_transverse_inertia_kg_m2": 1e-6,
+            }
+        )
+    )
+    rd_cant = evaluate_coupled_rotor_rotordynamics(
+        **(
+            common_rd
+            | {
+                "overhang_length_m": 0.09,
+                "rigid_attachment": True,
+            }
+        )
+    )
+    rd_cant_ref = evaluate_shaft_and_rotordynamics(
+        shaft_outer_diameter_m=0.044,
+        shaft_inner_diameter_m=0.016,
+        shaft_youngs_modulus_pa=2.05e11,
+        shaft_yield_strength_pa=900e6,
+        bearing_span_m=0.24,
+        bearing_radial_stiffness_n_m=2.0e8,
+        rotor_effective_mass_kg=5.0,
+        n_max_rpm=20000.0,
+        n_overspeed_rpm=24000.0,
+        t_sc_pk_nm=400.0,
+        bearing_pitch_diameter_m=0.055,
+        bearing_dynamic_capacity_c_n=25000.0,
+        bearing_max_dm_n_mm_rpm=2.0e6,
+        rotor_mounting="cantilever",
+        overhang_length_m=0.09,
+    )
+    rd_straddle = evaluate_coupled_rotor_rotordynamics(**common_rd, rigid_attachment=True)
+    assert rd_cant.n_cr_min_rpm < rd_straddle.n_cr_min_rpm
+    assert rd_cant_massless.n_cr_min_rpm == pytest.approx(rd_cant_ref.n_cr1_rpm, rel=0.005)
+
+    # W5 & W8 adapter: propagates overhang_length_m and CAD shaft_center_section_length_m.
+    cfg = load_design_requirements(Path(__file__).resolve().parents[1] / "config" / "design_requirements.example.json")
+    cfg_oh = cfg.model_copy(
+        update={"rotor_core_and_shaft": cfg.rotor_core_and_shaft.model_copy(update={"overhang_length_m": 0.085})}
+    )
+    geom_step = build_cad_geometry_from_config(
+        cfg=cfg_oh,
+        pole_pairs=3,
+        num_slots=36,
+        stator_outer_diameter_m=0.186,
+        stator_inner_diameter_m=0.1088,
+        rotor_outer_diameter_m=0.106,
+        rotor_inner_diameter_m=0.0755,
+        active_stack_length_m=0.15,
+        slot_opening_m=0.0024,
+        tooth_tip_height_m=0.0012,
+        slot_body_height_m=0.0218,
+        tooth_width_m=0.0052,
+        magnet_thickness_m=0.009,
+        sleeve_thickness_m=0.002,
+        shaft_outer_diameter_m=0.048,
+        rotor_shaft_interface_type="hub_web",
+        hub_web_axial_thickness_m=0.015,
+        bearing_journal_diameter_m=0.032,
+        bearing_span_m=0.22,
+    )
+    _, r_kw, _ = build_hub_web_rotordynamics_kwargs(
+        cfg_oh,
+        geom_step,
+        rotor_body_mass_kg=5.0,
+        rotor_polar_inertia_kg_m2=0.012,
+        rotor_transverse_inertia_kg_m2=0.015,
+        bearing_radial_stiffness_n_m=2.0e8,
+    )
+    assert r_kw["overhang_length_m"] == pytest.approx(0.085)
+    # Y3: For overhung stepped shafts, the full-OD section ends at the front bearing (never intrudes inboard).
+    assert r_kw["center_section_length_m"] == pytest.approx(2.0 * 0.085)
+
+    rd_oh_exact = evaluate_coupled_rotor_rotordynamics(
+        **(
+            common_rd
+            | {
+                "overhang_length_m": 0.085,
+                "bearing_journal_diameter_m": 0.032,
+                "center_section_length_m": 2.0 * 0.085,
+                "rigid_attachment": True,
+            }
+        )
+    )
+    rd_oh_clamped = evaluate_coupled_rotor_rotordynamics(
+        **(
+            common_rd
+            | {
+                "overhang_length_m": 0.085,
+                "bearing_journal_diameter_m": 0.032,
+                "center_section_length_m": common_rd["bearing_span_m"],
+                "rigid_attachment": True,
+            }
+        )
+    )
+    rd_oh_unstepped = evaluate_coupled_rotor_rotordynamics(
+        **(
+            common_rd
+            | {
+                "overhang_length_m": 0.085,
+                "rigid_attachment": True,
+            }
+        )
+    )
+    assert rd_oh_clamped.n_cr_min_rpm == pytest.approx(rd_oh_exact.n_cr_min_rpm, rel=1e-9)
+    assert rd_oh_exact.n_cr_min_rpm < rd_oh_unstepped.n_cr_min_rpm
+
+    # Straddle-mounted stepped shaft continues to match CAD shaft_center_section_length_m.
+    cfg_strad = cfg.model_copy(
+        update={"rotor_core_and_shaft": cfg.rotor_core_and_shaft.model_copy(update={"overhang_length_m": None})}
+    )
+    _, r_kw_strad, _ = build_hub_web_rotordynamics_kwargs(
+        cfg_strad,
+        geom_step,
+        rotor_body_mass_kg=5.0,
+        rotor_polar_inertia_kg_m2=0.012,
+        rotor_transverse_inertia_kg_m2=0.015,
+        bearing_radial_stiffness_n_m=2.0e8,
+    )
+    assert "overhang_length_m" not in r_kw_strad
+    assert r_kw_strad["center_section_length_m"] == pytest.approx(geom_step.shaft_center_section_length_m)
+    assert r_kw_strad["center_section_length_m"] == pytest.approx(0.22)
+
+    # W9: Ultra-stiff rotor whose modes exceed 250,000 rpm returns finite speeds (never None/ValueError).
+    rd_stiff = evaluate_coupled_rotor_rotordynamics(
+        bearing_span_m=0.08,
+        bearing_radial_stiffness_n_m=5.0e10,
+        shaft_outer_diameter_m=0.080,
+        shaft_inner_diameter_m=0.0,
+        shaft_youngs_modulus_pa=2.1e11,
+        shaft_density_kg_m3=7800.0,
+        rotor_body_mass_kg=0.2,
+        rotor_polar_inertia_kg_m2=1.0e-5,
+        rotor_transverse_inertia_kg_m2=1.0e-5,
+        n_overspeed_rpm=20000.0,
+        rigid_attachment=True,
+    )
+    assert rd_stiff.n_cr_trans_min_rpm is not None and rd_stiff.n_cr_trans_min_rpm > 200000.0
+    assert rd_stiff.n_cr_tilting_min_rpm is not None and rd_stiff.n_cr_tilting_min_rpm > 200000.0
+
+
+def test_w7_and_w10_unbalance_passed_flag_amp_ratio_and_worst_case_scaling() -> None:
+    """W7: passed=False with violations and amp_ratio ignores speeds_rpm omission; W10: O(N) worst case."""
+    from src.mechanics.rotor_mechanics import (
+        estimate_initial_unbalance_budget,
+        evaluate_hub_web_stiffness,
+        evaluate_unbalance_and_balancing,
+    )
+
+    k_soft = evaluate_hub_web_stiffness(0.020, 0.045, 0.008, 7.0e10, 0.33, web_count=1)
+    kw = dict(
+        bearing_span_m=0.24,
+        bearing_radial_stiffness_n_m=2.0e8,
+        shaft_outer_diameter_m=0.040,
+        shaft_inner_diameter_m=0.016,
+        shaft_youngs_modulus_pa=2.05e11,
+        shaft_density_kg_m3=7800.0,
+        rotor_body_mass_kg=5.0,
+        rotor_polar_inertia_kg_m2=0.012,
+        rotor_transverse_inertia_kg_m2=0.015,
+        hub_length_m=0.14,
+        correction_plane_span_m=0.11,
+        r_hub_in_m=0.045,
+        web_stiffness=k_soft,
+        web_yield_strength_pa=2.0e9,
+        n_max_rpm=22000.0,
+        n_overspeed_rpm=26000.0,
+        balance_grades_g_mm_s=(2.5,),
+    )
+    unb_with = evaluate_unbalance_and_balancing(**kw, speeds_rpm=(22000.0, 26000.0))
+    unb_without = evaluate_unbalance_and_balancing(**kw, speeds_rpm=(10000.0, 26000.0))
+    assert unb_without.dynamic_amplification_ratio == pytest.approx(
+        unb_with.dynamic_amplification_ratio, rel=1e-9
+    )
+    assert unb_without.dynamic_amplification_ratio != pytest.approx(1.0, abs=1e-2)
+    assert len(unb_with.violations) > 0
+    assert unb_with.passed is False
+
+    # W10: Worst-case magnet unbalance scales as 2/sin(pi/N) ~ (2/pi)*N, not sqrt(N).
+    n_mag = 24
+    bud = estimate_initial_unbalance_budget(
+        rotor_body_mass_kg=5.0,
+        magnet_total_mass_kg=2.4,
+        magnet_segment_count=n_mag,
+        r_magnet_cg_m=0.048,
+        hub_length_m=0.14,
+        r_correction_m=0.036,
+        correction_plane_span_m=0.11,
+        rotor_polar_inertia_kg_m2=0.012,
+        rotor_transverse_inertia_kg_m2=0.014,
+        n_max_rpm=20000.0,
+        hub_tir_m=0.0,
+        shrink_fit_ecc_m=0.0,
+        shrink_fit_tilt_rad=0.0,
+        magnet_radial_tol_m=0.0,
+        magnet_mass_scatter_frac=0.01,
+    )
+    wc_factor = 2.0 / math.sin(math.pi / n_mag)
+    m_seg = 2.4 / n_mag
+    expected_wc = wc_factor * (m_seg * 0.01) * 0.048
+    assert bud.static_worst_case_kg_m == pytest.approx(expected_wc, rel=1e-9)
+    assert bud.static_worst_case_kg_m > 3.0 * bud.static_rss_kg_m

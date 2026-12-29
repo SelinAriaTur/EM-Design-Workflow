@@ -296,8 +296,11 @@ class MechanicalNvhSummary(StrictReportModel):
     transient_torsional_verified: Optional[bool] = None
     ncr_tilting_rpm: Optional[float] = Field(default=None, gt=0.0)
     ncr_tilting_to_overspeed_ratio: Optional[float] = Field(default=None, gt=0.0)
-    hub_end_belling_growth_m: Optional[float] = Field(default=None, ge=0.0)
-    shrink_fit_combined_sf: Optional[float] = Field(default=None, gt=0.0)
+    hub_end_belling_growth_m: Optional[float] = Field(default=None, allow_inf_nan=False)
+    hub_belling_dynamic_closure_pct: Optional[float] = Field(default=None, ge=0.0, allow_inf_nan=False)
+    hub_belling_min_running_gap_m: Optional[float] = Field(default=None, allow_inf_nan=False)
+    shrink_fit_combined_sf: Optional[float] = Field(default=None, ge=0.0, allow_inf_nan=False)
+    shrink_fit_edge_gapping: Optional[bool] = None
     low_speed_two_plane_balance_valid: Optional[bool] = None
 
     @model_validator(mode="after")
@@ -947,6 +950,7 @@ def evaluate_gate_7_readiness(pkg: DesignDeliverablePackage) -> list[Gate7Signof
     torsional_transient_fail = tor_status == "FAIL"
     torsional_transient_pending = tor_status == "PENDING"
     has_web = geom.has_hub_web
+    belling_limit_m = 0.35 * geom.net_mechanical_airgap_m
     web_tilt_fail = (
         mc.ncr_tilting_to_overspeed_ratio is not None
         and mc.ncr_tilting_to_overspeed_ratio < 1.3
@@ -957,7 +961,38 @@ def evaluate_gate_7_readiness(pkg: DesignDeliverablePackage) -> list[Gate7Signof
         and mc.shrink_fit_combined_sf < tor_sf_req
     )
     web_fit_pending = has_web and (mc.shrink_fit_combined_sf is None)
+    web_edge_gap_fail = mc.shrink_fit_edge_gapping is True
+    web_edge_gap_pending = has_web and (mc.shrink_fit_edge_gapping is None)
+    web_belling_fail = (
+        (
+            mc.hub_end_belling_growth_m is not None
+            and (
+                not math.isfinite(mc.hub_end_belling_growth_m)
+                or abs(mc.hub_end_belling_growth_m) >= belling_limit_m
+            )
+        )
+        or (
+            mc.hub_belling_dynamic_closure_pct is not None
+            and (
+                not math.isfinite(mc.hub_belling_dynamic_closure_pct)
+                or mc.hub_belling_dynamic_closure_pct >= 35.0
+            )
+        )
+        or (
+            mc.hub_belling_min_running_gap_m is not None
+            and (
+                not math.isfinite(mc.hub_belling_min_running_gap_m)
+                or mc.hub_belling_min_running_gap_m < 0.00025
+            )
+        )
+    )
     web_belling_pending = has_web and (mc.hub_end_belling_growth_m is None)
+    web_belling_gap_pending = (
+        has_web
+        and (mc.hub_belling_dynamic_closure_pct is None)
+        and (mc.hub_belling_min_running_gap_m is None)
+    )
+    web_balance_pending = has_web and (mc.low_speed_two_plane_balance_valid is None)
     mech_hard_fail = (
         (not slv_ok)
         or adh_sf_fail
@@ -969,6 +1004,8 @@ def evaluate_gate_7_readiness(pkg: DesignDeliverablePackage) -> list[Gate7Signof
         or torsional_transient_fail
         or web_tilt_fail
         or web_fit_fail
+        or web_edge_gap_fail
+        or web_belling_fail
     )
     if mech_hard_fail:
         mech_status: Literal["PASS", "FAIL", "PENDING"] = "FAIL"
@@ -979,7 +1016,10 @@ def evaluate_gate_7_readiness(pkg: DesignDeliverablePackage) -> list[Gate7Signof
         or torsional_transient_pending
         or web_tilt_pending
         or web_fit_pending
+        or web_edge_gap_pending
         or web_belling_pending
+        or web_belling_gap_pending
+        or web_balance_pending
     ):
         mech_status = "PENDING"
     else:
@@ -999,9 +1039,16 @@ def evaluate_gate_7_readiness(pkg: DesignDeliverablePackage) -> list[Gate7Signof
         has_web
         or mc.ncr_tilting_to_overspeed_ratio is not None
         or mc.shrink_fit_combined_sf is not None
+        or mc.shrink_fit_edge_gapping is not None
         or mc.hub_end_belling_growth_m is not None
+        or mc.hub_belling_dynamic_closure_pct is not None
+        or mc.hub_belling_min_running_gap_m is not None
+        or mc.low_speed_two_plane_balance_valid is not None
     ):
-        web_criterion = f", hub_web(N_cr_tilt>=1.3x, fit_SF>={tor_sf_req:.2f}, belling)"
+        web_criterion = (
+            f", hub_web(N_cr_tilt>=1.3x, fit_SF>={tor_sf_req:.2f}, no edge_gap, "
+            f"|belling|<{belling_limit_m*1e3:.3f}mm, clos<35%/gap>=0.25mm, bal_valid)"
+        )
         tilt_s = (
             f"{mc.ncr_tilting_to_overspeed_ratio:.2f}x"
             if mc.ncr_tilting_to_overspeed_ratio is not None
@@ -1012,12 +1059,34 @@ def evaluate_gate_7_readiness(pkg: DesignDeliverablePackage) -> list[Gate7Signof
             if mc.shrink_fit_combined_sf is not None
             else ("PENDING" if has_web else "N/A")
         )
+        edge_s = (
+            ("YES" if mc.shrink_fit_edge_gapping else "NO")
+            if mc.shrink_fit_edge_gapping is not None
+            else ("PENDING" if has_web else "N/A")
+        )
         bell_s = (
             f"{mc.hub_end_belling_growth_m*1e3:.3f}mm"
             if mc.hub_end_belling_growth_m is not None
             else ("PENDING" if has_web else "N/A")
         )
-        web_measured = f", N_cr_tilt={tilt_s}, fit_SF={fit_s}, belling={bell_s}"
+        bclos_s = (
+            f"{mc.hub_belling_dynamic_closure_pct:.1f}%"
+            if mc.hub_belling_dynamic_closure_pct is not None
+            else (
+                f"g={mc.hub_belling_min_running_gap_m*1e3:.3f}mm"
+                if mc.hub_belling_min_running_gap_m is not None
+                else ("PENDING" if has_web else "N/A")
+            )
+        )
+        bal_s = (
+            ("YES" if mc.low_speed_two_plane_balance_valid else "NO")
+            if mc.low_speed_two_plane_balance_valid is not None
+            else ("PENDING" if has_web else "N/A")
+        )
+        web_measured = (
+            f", N_cr_tilt={tilt_s}, fit_SF={fit_s}, edge_gap={edge_s}, "
+            f"belling={bell_s}, bell_clos={bclos_s}, bal={bal_s}"
+        )
     items.append(
         Gate7SignoffItem(
             gate_item="Mechanical Containment, Shaft & Rotordynamics",
@@ -1173,6 +1242,7 @@ def _build_rec_context(pkg: DesignDeliverablePackage) -> RecommendationContext:
         has_hub_web=pkg.geometry.has_hub_web,
         ncr_tilting_to_overspeed_ratio=pkg.mechanical_summary.ncr_tilting_to_overspeed_ratio,
         shrink_fit_combined_sf=pkg.mechanical_summary.shrink_fit_combined_sf,
+        shrink_fit_edge_gapping=pkg.mechanical_summary.shrink_fit_edge_gapping,
         low_speed_two_plane_balance_valid=pkg.mechanical_summary.low_speed_two_plane_balance_valid,
     )
 
@@ -1473,21 +1543,30 @@ def render_design_report_markdown(pkg: DesignDeliverablePackage) -> str:
         geom.has_hub_web
         or mc.ncr_tilting_to_overspeed_ratio is not None
         or mc.hub_end_belling_growth_m is not None
+        or mc.hub_belling_dynamic_closure_pct is not None
+        or mc.hub_belling_min_running_gap_m is not None
         or mc.shrink_fit_combined_sf is not None
+        or mc.shrink_fit_edge_gapping is not None
         or mc.low_speed_two_plane_balance_valid is not None
     ):
         tilt_rpm_s = f"{mc.ncr_tilting_rpm:.0f} RPM" if mc.ncr_tilting_rpm is not None else "N/A"
         tilt_rat_s = f"{mc.ncr_tilting_to_overspeed_ratio:.2f}x" if mc.ncr_tilting_to_overspeed_ratio is not None else "PENDING"
         bell_s = f"{mc.hub_end_belling_growth_m*1e3:.3f} mm" if mc.hub_end_belling_growth_m is not None else "PENDING"
+        bell_clos_s = f"{mc.hub_belling_dynamic_closure_pct:.1f}%" if mc.hub_belling_dynamic_closure_pct is not None else "N/A"
+        bell_gap_s = f"{mc.hub_belling_min_running_gap_m*1e3:.3f} mm" if mc.hub_belling_min_running_gap_m is not None else "N/A"
         fit_s = f"{mc.shrink_fit_combined_sf:.2f}" if mc.shrink_fit_combined_sf is not None else "PENDING"
+        edge_s = (
+            "YES (FAIL)" if mc.shrink_fit_edge_gapping is True
+            else ("NO" if mc.shrink_fit_edge_gapping is False else "PENDING")
+        )
         bal_s = (
             "YES" if mc.low_speed_two_plane_balance_valid is True
-            else ("NO (high-speed trim req)" if mc.low_speed_two_plane_balance_valid is False else "N/A")
+            else ("NO (high-speed trim req)" if mc.low_speed_two_plane_balance_valid is False else "PENDING")
         )
         lines.append(
             f"| Hub-Web Tilting Mode, Belling & Combined Shrink-Fit | "
-            f"`N_cr,tilt` {tilt_rpm_s} (`{tilt_rat_s}`), Belling `{bell_s}` | "
-            f"Combined Fit SF `{fit_s}`, Low-Speed 2-Plane Bal `{bal_s}` |"
+            f"`N_cr,tilt` {tilt_rpm_s} (`{tilt_rat_s}`), Belling `{bell_s}` (clos `{bell_clos_s}`, g_min `{bell_gap_s}`) | "
+            f"Combined Fit SF `{fit_s}`, Edge Gap `{edge_s}`, Low-Speed 2-Plane Bal `{bal_s}` |"
         )
     lines.append("")
 
@@ -1823,16 +1902,25 @@ def render_design_report_pdf(pkg: DesignDeliverablePackage, pdf_path: Path) -> P
                 f", Hub-Web N_cr_tilt={f'{mc.ncr_tilting_to_overspeed_ratio:.2f}x' if mc.ncr_tilting_to_overspeed_ratio is not None else 'PENDING'}"
                 f", belling={f'{mc.hub_end_belling_growth_m*1e3:.3f} mm' if mc.hub_end_belling_growth_m is not None else 'PENDING'}"
                 f", fit_SF={f'{mc.shrink_fit_combined_sf:.2f}' if mc.shrink_fit_combined_sf is not None else 'PENDING'}"
+                f", edge_gap={'YES' if mc.shrink_fit_edge_gapping is True else ('NO' if mc.shrink_fit_edge_gapping is False else 'PENDING')}"
+                + (
+                    f", bell_clos={mc.hub_belling_dynamic_closure_pct:.1f}%"
+                    if mc.hub_belling_dynamic_closure_pct is not None
+                    else ""
+                )
                 + (
                     f", 2-plane_bal={'OK' if mc.low_speed_two_plane_balance_valid else 'TRIM_REQ'}"
                     if mc.low_speed_two_plane_balance_valid is not None
-                    else ""
+                    else ", 2-plane_bal=PENDING"
                 )
                 if (
                     geom.has_hub_web
                     or mc.ncr_tilting_to_overspeed_ratio is not None
                     or mc.hub_end_belling_growth_m is not None
+                    or mc.hub_belling_dynamic_closure_pct is not None
+                    or mc.hub_belling_min_running_gap_m is not None
                     or mc.shrink_fit_combined_sf is not None
+                    or mc.shrink_fit_edge_gapping is not None
                     or mc.low_speed_two_plane_balance_valid is not None
                 )
                 else ""

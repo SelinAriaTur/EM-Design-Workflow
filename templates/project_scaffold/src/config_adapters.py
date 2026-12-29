@@ -1422,6 +1422,7 @@ def build_shaft_hub_shrink_fit_kwargs(
         "n_overspeed_rpm": env.max_operating_speed_rpm * env.overspeed_factor,
         "mu_friction": mu_friction,
         "max_assembly_temp_c": max_assembly_temp_c,
+        "seat_count": geom.hub_web_count if geom.has_hub_web else 1,
     }
 
 
@@ -1434,6 +1435,8 @@ def build_hub_web_rotordynamics_kwargs(
     rotor_transverse_inertia_kg_m2: float,
     bearing_span_m: float | None = None,
     bearing_radial_stiffness_n_m: float | None = None,
+    overhang_length_m: float | None = None,
+    center_section_length_m: float | None = None,
     web_poisson: float = 0.30,
     shaft_poisson: float | None = None,
 ) -> tuple[dict[str, object], dict[str, object], list[AssumedProperty]]:
@@ -1488,6 +1491,14 @@ def build_hub_web_rotordynamics_kwargs(
         "web_axial_spacing_m": float(geom.hub_web_axial_spacing_m or 0.0),
         "lighten_fraction": geom.hub_web_lighten_fraction,
     }
+    overhang_eff = overhang_length_m if overhang_length_m is not None else rot.overhang_length_m
+    if center_section_length_m is not None:
+        center_eff = center_section_length_m
+    elif overhang_eff is not None:
+        # End the full-OD section cleanly at the front bearing (never intrude inboard).
+        center_eff = 2.0 * overhang_eff
+    else:
+        center_eff = geom.shaft_center_section_length_m
     rotor_kw: dict[str, object] = {
         "bearing_span_m": span_eff,
         "bearing_radial_stiffness_n_m": stiff_eff,
@@ -1501,6 +1512,9 @@ def build_hub_web_rotordynamics_kwargs(
         "rotor_transverse_inertia_kg_m2": rotor_transverse_inertia_kg_m2,
         "n_overspeed_rpm": env.max_operating_speed_rpm * env.overspeed_factor,
         "bearing_journal_diameter_m": geom.bearing_journal_diameter_m,
+        "center_section_length_m": center_eff,
         "hub_length_m": geom.active_stack_length_m,
     }
+    if overhang_eff is not None:
+        rotor_kw["overhang_length_m"] = overhang_eff
     return web_kw, rotor_kw, assumptions

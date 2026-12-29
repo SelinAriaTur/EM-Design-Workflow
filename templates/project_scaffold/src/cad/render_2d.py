@@ -476,7 +476,7 @@ def _draw_2d_cross_sections(
                 if filled_slots:
                     q = s[:-1]
                     rr = np.hypot(q[:, 0], q[:, 1])
-                    cu_q = q[rr < np.sort(rr)[3] - 1e-6]
+                    cu_q = q[rr < np.sort(rr)[-4] - 1e-6]
                     if len(cu_q) >= 3:
                         _poly(ax, cu_q, PART_COLORS["copper"], lw * 0.8)
             _ring(ax, [ri], "white", 0.0)

@@ -92,13 +92,15 @@ def build_3d_scene_plan(
     def _has_part(part: str) -> bool:
         if available_step_parts is not None and part not in available_step_parts:
             return False
-        if part == "rotor_sleeve":
-            return geom.sleeve_thickness_m > 0.0
         return True
 
     has_housing = _has_part("housing_envelope")
     has_winding = _has_part("winding_envelope")
-    has_sleeve = _has_part("rotor_sleeve")
+    has_sleeve = geom.sleeve_thickness_m > 0.0
+    if has_sleeve and available_step_parts is not None and "rotor_sleeve" not in available_step_parts:
+        raise FileNotFoundError(
+            "Design has sleeve_thickness_m > 0 but required STEP file 'rotor_sleeve.step' is missing."
+        )
     is_inner = geom.flux_direction == "radial_inner_rotor"
 
     # Sequential non-overlapping axial exploded offsets derived purely from part lengths.

@@ -373,7 +373,7 @@ def test_manifest_check_detects_geometry_change_and_ignores_timestamp_reexport(t
         magnet_angles_verified=True,
         rendered_files=sorted(expected_map.keys()),
     )
-    ok = verify_rendered_images(render_dir, cad_dir, geom, require_3d=False)
+    ok = verify_rendered_images(render_dir, cad_dir, geom, require_3d=False, allow_draft=True)
     assert ok.passed is True, ok.errors
 
     # Canonical STEP hash ignores HEADER timestamps and entity #ID renumbering.
@@ -465,6 +465,7 @@ def test_render_cad_cli_parity_and_check(tmp_path: Path) -> None:
             sys.executable,
             str(script),
             "--check",
+            "--allow-draft",
             "--only-2d",
             "--cad-dir",
             str(cad_dir),
@@ -477,6 +478,349 @@ def test_render_cad_cli_parity_and_check(tmp_path: Path) -> None:
         text=True,
     )
     assert p_chk.returncode == 0, p_chk.stderr
+
+
+def test_x2_render_cad_preserves_3d_and_user_files_and_refuses_cad_dir(tmp_path: Path) -> None:
+    """X2: --only-2d preserves 3D PNGs and user files; --out-dir overlapping cad/step/dxf is refused."""
+    geom = _synth_inner_halbach_geom(n_seg=2, pole_pairs=2, num_slots=12)
+    cad_dir = tmp_path / "cad"
+    step_dir = cad_dir / "step"
+    dxf_dir = cad_dir / "dxf"
+    step_dir.mkdir(parents=True, exist_ok=True)
+    export_dxf_package(geom, dxf_dir, project_name="X2Test")
+    step_sentinel = step_dir / "stator_core.step"
+    step_sentinel.write_text("KEEP_ME_STEP\n", encoding="utf-8")
+
+    geom_json = tmp_path / "geom.json"
+    geom_json.write_text(geom.model_dump_json(indent=2), encoding="utf-8")
+    meta_json = tmp_path / "fea_meta.json"
+    meta_json.write_text(
+        json.dumps(
+            {
+                "radii_m": {"r_stator_bore": 0.5 * geom.stator_inner_diameter_m},
+                "magnet_segments": _make_fea_segs(geom),
+            }
+        ),
+        encoding="utf-8",
+    )
+    script = SCAFFOLD_ROOT / "scripts" / "render_cad.py"
+    base_args = [
+        sys.executable,
+        str(script),
+        "--draft",
+        "--only-2d",
+        "--cad-dir",
+        str(cad_dir),
+        "--geometry-json",
+        str(geom_json),
+        "--fea-metadata",
+        str(meta_json),
+    ]
+
+    # Refuse out_dir equal to cad_dir, parent of cad_dir, step_dir, and dxf_dir.
+    for bad_out in (cad_dir, tmp_path, step_dir, dxf_dir):
+        proc = subprocess.run([*base_args, "--out-dir", str(bad_out)], capture_output=True, text=True)
+        assert proc.returncode == 1
+        assert "Traceback" not in proc.stderr
+        assert step_sentinel.is_file() and step_sentinel.read_text(encoding="utf-8") == "KEEP_ME_STEP\n"
+        assert (dxf_dir / "motor_cross_section_2d.dxf").is_file()
+
+    # Pre-populate out_dir with a 3D PNG and an arbitrary user file, then run --only-2d.
+    out_dir = cad_dir / "render"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    published_3d = out_dir / "motor_cutaway_isometric.png"
+    published_3d.write_bytes(b"\x89PNG\r\n\x1a\n3D_SENTINEL")
+    user_note = out_dir / "my_notes.txt"
+    user_note.write_text("do not delete", encoding="utf-8")
+
+    # Seed manifest containing the 3D image so --only-2d carries it forward too.
+    import hashlib
+
+    (out_dir / "image_manifest.json").write_text(
+        json.dumps(
+            {
+                "schema_version": "1.0",
+                "mode": "final",
+                "cad_vs_fea_parity_passed": True,
+                "magnet_angles_verified": True,
+                "images": {
+                    published_3d.name: {
+                        "kind": "3d",
+                        "mode": "final",
+                        "script": "scripts/render_cad.py",
+                        "image_sha256": hashlib.sha256(published_3d.read_bytes()).hexdigest(),
+                        "source_cad_hashes": {},
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    proc_ok = subprocess.run([*base_args, "--out-dir", str(out_dir)], capture_output=True, text=True)
+    assert proc_ok.returncode == 0, proc_ok.stderr
+    assert published_3d.is_file() and published_3d.read_bytes().endswith(b"3D_SENTINEL")
+    assert user_note.is_file() and user_note.read_text(encoding="utf-8") == "do not delete"
+    manifest_after = json.loads((out_dir / "image_manifest.json").read_text(encoding="utf-8"))
+    assert published_3d.name in manifest_after["images"]
+
+
+def test_x3_render_cad_check_rejects_draft_unless_allow_draft(tmp_path: Path) -> None:
+    """X3: --check requires mode='final' unless --allow-draft is passed."""
+    geom = _synth_inner_halbach_geom(n_seg=2, pole_pairs=2, num_slots=12)
+    cad_dir = tmp_path / "cad"
+    export_dxf_package(geom, cad_dir / "dxf", project_name="X3Test")
+    geom_json = tmp_path / "geom.json"
+    geom_json.write_text(geom.model_dump_json(indent=2), encoding="utf-8")
+    meta_json = tmp_path / "fea_meta.json"
+    meta_json.write_text(
+        json.dumps(
+            {
+                "radii_m": {"r_stator_bore": 0.5 * geom.stator_inner_diameter_m},
+                "magnet_segments": _make_fea_segs(geom),
+            }
+        ),
+        encoding="utf-8",
+    )
+    out_dir = tmp_path / "render"
+    script = SCAFFOLD_ROOT / "scripts" / "render_cad.py"
+
+    # Render draft images
+    p_draft = subprocess.run(
+        [
+            sys.executable, str(script), "--draft", "--only-2d",
+            "--cad-dir", str(cad_dir), "--out-dir", str(out_dir),
+            "--geometry-json", str(geom_json), "--fea-metadata", str(meta_json),
+        ],
+        capture_output=True, text=True,
+    )
+    assert p_draft.returncode == 0, p_draft.stderr
+
+    # --check without --allow-draft MUST FAIL on draft manifest.
+    p_chk_fail = subprocess.run(
+        [
+            sys.executable, str(script), "--check", "--only-2d",
+            "--cad-dir", str(cad_dir), "--out-dir", str(out_dir),
+            "--geometry-json", str(geom_json),
+        ],
+        capture_output=True, text=True,
+    )
+    assert p_chk_fail.returncode == 1
+    assert "draft" in p_chk_fail.stderr.lower()
+
+    # --check --allow-draft passes.
+    p_chk_ok = subprocess.run(
+        [
+            sys.executable, str(script), "--check", "--allow-draft", "--only-2d",
+            "--cad-dir", str(cad_dir), "--out-dir", str(out_dir),
+            "--geometry-json", str(geom_json),
+        ],
+        capture_output=True, text=True,
+    )
+    assert p_chk_ok.returncode == 0, p_chk_ok.stderr
+
+    # Final manifest passes --check without --allow-draft.
+    mpath = out_dir / "image_manifest.json"
+    mdata = json.loads(mpath.read_text(encoding="utf-8"))
+    mdata["mode"] = "final"
+    for entry in mdata["images"].values():
+        entry["mode"] = "final"
+    mpath.write_text(json.dumps(mdata, indent=2) + "\n", encoding="utf-8")
+    p_chk_final = subprocess.run(
+        [
+            sys.executable, str(script), "--check", "--only-2d",
+            "--cad-dir", str(cad_dir), "--out-dir", str(out_dir),
+            "--geometry-json", str(geom_json),
+        ],
+        capture_output=True, text=True,
+    )
+    assert p_chk_final.returncode == 0, p_chk_final.stderr
+
+
+def test_x4_parity_sector_expansion_rotor_offset_and_nan_rejection() -> None:
+    """X4: Sector meshes expand cleanly, rotor offsets are supported, and non-finite values fail."""
+    geom = _synth_inner_halbach_geom(n_seg=2, pole_pairs=4, num_slots=24)
+    radii = {"r_stator_bore": 0.5 * geom.stator_inner_diameter_m}
+    full_segs = _make_fea_segs(geom)
+    assert len(full_segs) == 16
+
+    # 1. One-pole-pair sector (4 of 16 segments) passes with explicit symmetry AND auto-detect.
+    one_pp_segs = full_segs[:4]
+    res_auto = verify_cad_matches_fea_geometry(geom, radii, fea_magnet_segments=one_pp_segs)
+    assert res_auto.passed is True, res_auto.errors
+    assert res_auto.checked_magnet_segments == 16
+    assert res_auto.magnet_angles_verified is True
+
+    res_exp = verify_cad_matches_fea_geometry(
+        geom, radii, fea_magnet_segments=one_pp_segs, fea_sector_symmetry=4, fea_sector_bc="periodic"
+    )
+    assert res_exp.passed is True, res_exp.errors
+
+    # Anti-periodic single-pole sector (2 of 16 segments).
+    one_pole_segs = full_segs[:2]
+    res_anti = verify_cad_matches_fea_geometry(
+        geom, radii, fea_magnet_segments=one_pole_segs, fea_sector_symmetry=8
+    )
+    assert res_anti.passed is True, res_anti.errors
+
+    # Scattered 4-of-16 subset must NOT auto-expand and must FAIL.
+    scattered = [full_segs[0], full_segs[4], full_segs[8], full_segs[12]]
+    res_scat = verify_cad_matches_fea_geometry(geom, radii, fea_magnet_segments=scattered)
+    assert res_scat.passed is False
+
+    # 2. Rotor meshed 7.5 deg offset from CAD zero passes with rotor_angle_offset_deg=7.5 and fails at 0.0.
+    offset_deg = 7.5
+    shifted_segs = [
+        {
+            "index": s["index"],
+            "theta_center_deg": (float(s["theta_center_deg"]) + offset_deg) % 360.0,
+            "m_global_angle_deg": (float(s["m_global_angle_deg"]) + offset_deg) % 360.0,
+            "m_angle_from_radial_deg": s["m_angle_from_radial_deg"],
+        }
+        for s in full_segs
+    ]
+    res_no_off = verify_cad_matches_fea_geometry(geom, radii, fea_magnet_segments=shifted_segs)
+    assert res_no_off.passed is False
+    res_off_ok = verify_cad_matches_fea_geometry(
+        geom, radii, fea_magnet_segments=shifted_segs, rotor_angle_offset_deg=offset_deg
+    )
+    assert res_off_ok.passed is True, res_off_ok.errors
+
+    # 3. Non-finite values (NaN / inf) MUST FAIL parity.
+    for bad_field in ("m_global_angle_deg", "m_angle_from_radial_deg", "theta_center_deg"):
+        for bad_val in (float("nan"), float("inf")):
+            segs_nan = [dict(s) for s in full_segs]
+            segs_nan[0][bad_field] = bad_val
+            res_nan = verify_cad_matches_fea_geometry(geom, radii, fea_magnet_segments=segs_nan)
+            assert res_nan.passed is False
+            assert res_nan.magnet_angles_verified is False
+
+    res_nan_r = verify_cad_matches_fea_geometry(
+        geom, {"r_stator_bore": float("nan")}, fea_magnet_segments=full_segs
+    )
+    assert res_nan_r.passed is False
+
+
+def test_x5_canonical_step_hash_stable_across_real_occ_reexports(tmp_path: Path) -> None:
+    """X5: Two real OCC STEP exports in one process yield identical canonical hashes for every part."""
+    pytest.importorskip("gmsh", reason="gmsh required for real OCC STEP export hash test")
+    geom = _synth_inner_halbach_geom(n_seg=2, pole_pairs=2, num_slots=12)
+    export_step_package(geom, tmp_path / "run_a", project_name="X5", include_envelopes=True)
+    export_step_package(geom, tmp_path / "run_b", project_name="X5", include_envelopes=True)
+
+    step_files_a = sorted((tmp_path / "run_a" / "step").glob("*.step"))
+    assert len(step_files_a) >= 6
+    for pa in step_files_a:
+        pb = tmp_path / "run_b" / "step" / pa.name
+        assert pb.is_file()
+        assert canonical_step_hash(pa) == canonical_step_hash(pb), f"Hash drift in {pa.name}"
+
+    # Changing a dimension changes the canonical hash.
+    geom_mod = geom.model_copy(update={"active_stack_length_m": geom.active_stack_length_m + 0.002})
+    export_step_package(geom_mod, tmp_path / "run_c", project_name="X5", include_envelopes=True)
+    assert canonical_step_hash(tmp_path / "run_a" / "step" / "rotor_core.step") != canonical_step_hash(
+        tmp_path / "run_c" / "step" / "rotor_core.step"
+    )
+
+
+def test_x6_missing_rotor_sleeve_step_raises() -> None:
+    """X6: Sleeved design raises FileNotFoundError when rotor_sleeve.step is absent."""
+    geom = _synth_inner_halbach_geom(n_seg=2, pole_pairs=2, num_slots=12)
+    assert geom.sleeve_thickness_m > 0.0
+    with pytest.raises(FileNotFoundError, match="rotor_sleeve.step"):
+        build_3d_scene_plan(
+            geom,
+            available_step_parts={"stator_core", "rotor_core", "rotor_magnets", "rotor_shaft"},
+        )
+
+
+def test_x7_outer_rotor_2d_render_draws_copper_in_slots(tmp_path: Path) -> None:
+    """X7: Outer-rotor 2D cross-section draws filled copper slots."""
+    from PIL import Image
+    from src.cad.render_common import PART_COLORS
+
+    geom = _synth_outer_halbach_geom(n_seg=2)
+    dxf_dir = tmp_path / "dxf"
+    export_dxf_package(geom, dxf_dir, project_name="X7Outer")
+    out_dir = tmp_path / "render"
+    render_all_2d_images(geom, dxf_dir, out_dir, mode="draft", project_name="X7Outer")
+    png_path = out_dir / "motor_cross_section_2d_coloured.png"
+    assert png_path.is_file()
+
+    cu_hex = PART_COLORS["copper"].lstrip("#")
+    cu_rgb = np.array([int(cu_hex[i : i + 2], 16) for i in (0, 2, 4)], dtype=int)
+    arr = np.asarray(Image.open(png_path).convert("RGB"), dtype=int)
+    dist = np.abs(arr - cu_rgb[None, None, :]).max(axis=-1)
+    assert int(np.sum(dist <= 12)) > 500, "Expected visible copper pixels inside outer-rotor slots."
+
+
+def test_x8_render_cad_check_fresh_project_single_line_error(tmp_path: Path) -> None:
+    """X8: render_cad.py --check in a fresh empty project prints a one-line error and exits 1."""
+    script = SCAFFOLD_ROOT / "scripts" / "render_cad.py"
+    proc = subprocess.run(
+        [
+            sys.executable,
+            str(script),
+            "--check",
+            "--cad-dir",
+            str(tmp_path / "docs" / "deliverables" / "cad"),
+            "--out-dir",
+            str(tmp_path / "docs" / "deliverables" / "cad" / "render"),
+            "--summary-json",
+            str(tmp_path / "docs" / "deliverables" / "design_package_summary.json"),
+        ],
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode == 1
+    assert "Traceback" not in proc.stderr
+    lines = [ln for ln in proc.stderr.splitlines() if ln.strip()]
+    assert len(lines) == 1
+
+
+def test_y4_render_cad_nan_slot_area_single_line_error(tmp_path: Path) -> None:
+    """Y4: Non-finite slot_area_m2 in FEA metadata prints a one-line error and exits 1."""
+    geom = _synth_inner_halbach_geom(n_seg=2, pole_pairs=2, num_slots=12)
+    cad_dir = tmp_path / "cad"
+    export_dxf_package(geom, cad_dir / "dxf", project_name="Y4Test")
+    geom_json = tmp_path / "geom.json"
+    geom_json.write_text(geom.model_dump_json(indent=2), encoding="utf-8")
+    meta_json = tmp_path / "fea_meta.json"
+    meta_json.write_text(
+        json.dumps(
+            {
+                "radii_m": {"r_stator_bore": 0.5 * geom.stator_inner_diameter_m},
+                "slot_area_m2": float("nan"),
+                "magnet_segments": _make_fea_segs(geom),
+            },
+            allow_nan=True,
+        ),
+        encoding="utf-8",
+    )
+    script = SCAFFOLD_ROOT / "scripts" / "render_cad.py"
+    proc = subprocess.run(
+        [
+            sys.executable,
+            str(script),
+            "--draft",
+            "--only-2d",
+            "--cad-dir",
+            str(cad_dir),
+            "--out-dir",
+            str(tmp_path / "render"),
+            "--geometry-json",
+            str(geom_json),
+            "--fea-metadata",
+            str(meta_json),
+        ],
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode == 1
+    assert "Traceback" not in proc.stderr
+    lines = [ln for ln in proc.stderr.splitlines() if ln.strip()]
+    assert len(lines) == 1
+    assert "slot_area_m2" in lines[0]
 
 
 def test_optional_blender_draft_render(tmp_path: Path) -> None:

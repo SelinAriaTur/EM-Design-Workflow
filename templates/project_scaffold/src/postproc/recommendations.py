@@ -80,6 +80,7 @@ class RecommendationContext:
     has_hub_web: bool = False
     ncr_tilting_to_overspeed_ratio: Optional[float] = None
     shrink_fit_combined_sf: Optional[float] = None
+    shrink_fit_edge_gapping: Optional[bool] = None
     low_speed_two_plane_balance_valid: Optional[bool] = None
 
 
@@ -335,6 +336,20 @@ def generate_engineering_recommendations(ctx: RecommendationContext) -> list[Eng
                 "Specify multi-speed / high-speed trim balancing in the prototype build plan.",
             ],
             "Manufacturing / Mechanical Lead",
+        )
+    if ctx.shrink_fit_edge_gapping is True:
+        _add(
+            "NEXT_ITERATION",
+            "P0_CRITICAL",
+            "Mechanical / Shrink Fit",
+            "Eliminate shrink-fit edge lift-off under bending",
+            "shrink_fit_edge_gapping=True",
+            "Minimum contact pressure drops to <= 0 Pa at the seat edge under couple bending, driving cyclic micro-slip and fretting fatigue.",
+            [
+                "Increase radial interference within inner/outer yield limits, lengthen seat(s), or add twin spaced webs.",
+                "Consider a positive torque-transfer feature (spline/key/pin) and anti-fretting coating.",
+            ],
+            "Mechanical Lead",
         )
     if ctx.shrink_fit_combined_sf is not None and ctx.shrink_fit_combined_sf < 1.5:
         _add(

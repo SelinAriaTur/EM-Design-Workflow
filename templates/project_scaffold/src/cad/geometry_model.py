@@ -196,6 +196,15 @@ class RadialMotorCadGeometry(StrictCadModel):
         )
 
     @property
+    def shaft_center_section_length_m(self) -> float:
+        """Axial length (m) of the full-OD center section on a stepped shaft (matches CAD)."""
+        return (
+            self.bearing_span_m
+            if self.bearing_span_m is not None
+            else min(self.resolved_total_shaft_length_m, self.active_stack_length_m + 0.02)
+        )
+
+    @property
     def total_axial_envelope_m(self) -> float:
         return (
             self.active_stack_length_m
@@ -969,11 +978,7 @@ def compute_geometry_volumes_m3(
     if geom.bearing_journal_diameter_m is not None and geom.bearing_journal_diameter_m < geom.shaft_outer_diameter_m:
         r_j = 0.5 * geom.bearing_journal_diameter_m
         l_tot_sh = geom.resolved_total_shaft_length_m
-        l_center = (
-            geom.bearing_span_m
-            if geom.bearing_span_m is not None
-            else min(l_tot_sh, l_stk + 0.02)
-        )
+        l_center = geom.shaft_center_section_length_m
         l_ends = max(0.0, l_tot_sh - l_center)
         shaft_vol = (
             math.pi * (r_sh_out**2 - r_sh_in**2) * l_center
@@ -1107,13 +1112,31 @@ def verify_cad_matches_fea_geometry(
     fea_magnet_segments: Sequence[Mapping[str, float | int]] | None = None,
     magnet_center_tol_deg: float = 0.25,
     magnet_angle_tol_deg: float = 0.1,
+    rotor_angle_offset_deg: float = 0.0,
+    fea_sector_symmetry: int | None = None,
+    fea_sector_bc: Literal["periodic", "anti_periodic"] | None = None,
 ) -> CadVsFeaParityResult:
     """Verify CAD radii, slot area, and per-magnet global magnetisation angles against 2D FEA.
 
     For PM rotors, omitting ``fea_magnet_segments`` leaves ``magnet_angles_verified=False``
     and returns ``passed=None`` (unset, so Gate 7 stays ``PENDING``) whenever radii/area
     checks pass, rather than returning ``passed=True`` without verifying magnet directions.
+
+    Sector meshes (e.g., 1-pole-pair periodic or 1-pole anti-periodic) are expanded to
+    360 deg before comparison when ``fea_sector_symmetry`` is given or when a contiguous
+    sector evenly divides the CAD block count. ``rotor_angle_offset_deg`` is subtracted
+    from FEA ``theta_center_deg`` and ``m_global_angle_deg`` (leaving
+    ``m_angle_from_radial_deg`` unchanged). Non-finite values are rejected.
     """
+    if not math.isfinite(rotor_angle_offset_deg):
+        raise ValueError(f"rotor_angle_offset_deg must be finite, got {rotor_angle_offset_deg}.")
+    if fea_sector_symmetry is not None and fea_sector_symmetry < 1:
+        raise ValueError(f"fea_sector_symmetry must be >= 1, got {fea_sector_symmetry}.")
+    if fea_sector_bc is not None and fea_sector_bc not in ("periodic", "anti_periodic"):
+        raise ValueError(
+            f"fea_sector_bc must be 'periodic', 'anti_periodic', or None, got {fea_sector_bc!r}."
+        )
+
     r_si = 0.5 * geom.stator_inner_diameter_m
     r_so = 0.5 * geom.stator_outer_diameter_m
     r_ri = 0.5 * geom.rotor_inner_diameter_m
@@ -1152,19 +1175,23 @@ def verify_cad_matches_fea_geometry(
         if key not in alias_to_cad:
             continue
         cad_val = alias_to_cad[key]
-        checked[key] = (cad_val, float(fea_val))
-        err = abs(cad_val - float(fea_val))
+        fea_f = float(fea_val)
+        checked[key] = (cad_val, fea_f)
+        if not math.isfinite(fea_f):
+            errors.append(f"Radius value for {key} is non-finite ({fea_f}).")
+            continue
+        err = abs(cad_val - fea_f)
         max_err = max(max_err, err)
         if err > radius_tol_m:
             errors.append(
-                f"Radius mismatch for {key}: CAD={cad_val*1e3:.3f} mm vs FEA={float(fea_val)*1e3:.3f} mm "
+                f"Radius mismatch for {key}: CAD={cad_val*1e3:.3f} mm vs FEA={fea_f*1e3:.3f} mm "
                 f"(|err|={err*1e3:.3f} mm > {radius_tol_m*1e3:.3f} mm)."
             )
 
     area_err_pct: float | None = None
     if fea_slot_area_m2 is not None:
-        if fea_slot_area_m2 <= 0.0:
-            raise ValueError(f"fea_slot_area_m2 must be > 0, got {fea_slot_area_m2}.")
+        if not math.isfinite(fea_slot_area_m2) or fea_slot_area_m2 <= 0.0:
+            raise ValueError(f"fea_slot_area_m2 must be finite and > 0, got {fea_slot_area_m2}.")
         cad_slot_area = _polygon_area(_build_single_slot_points(geom))
         area_err_pct = abs(cad_slot_area - fea_slot_area_m2) / fea_slot_area_m2 * 100.0
         if (area_err_pct / 100.0) > area_rel_tol:
@@ -1181,15 +1208,9 @@ def verify_cad_matches_fea_geometry(
         cad_blocks = extract_cad_magnet_blocks(geom)
         if len(fea_magnet_segments) == 0:
             errors.append("fea_magnet_segments is empty; expected metadata for every magnet segment.")
-        elif len(fea_magnet_segments) != len(cad_blocks):
-            errors.append(
-                f"Magnet segment count mismatch: FEA has {len(fea_magnet_segments)} segments "
-                f"but CAD has {len(cad_blocks)}."
-            )
         else:
-            used_cad_indices: set[int] = set()
-            max_mag_angle_err_deg = 0.0
             mag_errors_before = len(errors)
+            parsed_segs: list[dict[str, float | int]] = []
             for pos, seg in enumerate(fea_magnet_segments):
                 seg_idx = seg.get("index", pos)
                 if "theta_center_deg" not in seg or "m_global_angle_deg" not in seg:
@@ -1198,51 +1219,168 @@ def verify_cad_matches_fea_geometry(
                         "(require theta_center_deg and m_global_angle_deg)."
                     )
                     continue
-                fea_center_deg = float(seg["theta_center_deg"]) % 360.0
-                best_block: CadMagnetBlock | None = None
-                best_cdiff = float("inf")
-                for blk in cad_blocks:
-                    cdiff = abs(angle_diff_mod360_deg(blk.theta_center_deg, fea_center_deg))
-                    if cdiff < best_cdiff:
-                        best_cdiff = cdiff
-                        best_block = blk
-                if best_block is None or best_cdiff > magnet_center_tol_deg:
+                c_val = float(seg["theta_center_deg"])
+                g_val = float(seg["m_global_angle_deg"])
+                if not math.isfinite(c_val) or not math.isfinite(g_val):
                     errors.append(
-                        f"Magnet segment {seg_idx} at theta_center={fea_center_deg:.2f} deg has no CAD block "
-                        f"within {magnet_center_tol_deg:.2f} deg (nearest diff={best_cdiff:.3f} deg)."
+                        f"FEA magnet segment {seg_idx} has non-finite angle value(s) "
+                        f"(theta_center_deg={c_val}, m_global_angle_deg={g_val})."
                     )
                     continue
-                if best_block.index in used_cad_indices:
-                    errors.append(
-                        f"Magnet segment {seg_idx} at theta_center={fea_center_deg:.2f} deg duplicated "
-                        f"match to CAD block {best_block.label}."
-                    )
-                    continue
-                used_cad_indices.add(best_block.index)
-                checked_magnet_segments += 1
-                fea_m_global_deg = float(seg["m_global_angle_deg"])
-                err = abs(angle_diff_mod360_deg(best_block.m_global_angle_deg, fea_m_global_deg))
+                parsed: dict[str, float | int] = {
+                    "index": seg_idx,
+                    "theta_center_deg": c_val,
+                    "m_global_angle_deg": g_val,
+                }
                 if "m_angle_from_radial_deg" in seg:
-                    fea_m_rel_deg = float(seg["m_angle_from_radial_deg"])
-                    err_rel = abs(angle_diff_mod360_deg(best_block.m_angle_from_radial_deg, fea_m_rel_deg))
-                    err = max(err, err_rel)
-                max_mag_angle_err_deg = max(max_mag_angle_err_deg, err)
-                if err > magnet_angle_tol_deg:
-                    fea_rel_str = (
-                        f"{float(seg['m_angle_from_radial_deg']):+.2f}"
-                        if "m_angle_from_radial_deg" in seg
-                        else "n/a"
-                    )
+                    r_val = float(seg["m_angle_from_radial_deg"])
+                    if not math.isfinite(r_val):
+                        errors.append(
+                            f"FEA magnet segment {seg_idx} has non-finite m_angle_from_radial_deg={r_val}."
+                        )
+                        continue
+                    parsed["m_angle_from_radial_deg"] = r_val
+                parsed_segs.append(parsed)
+
+            expanded_segs: list[dict[str, float | int]] | None = None
+            if len(errors) == mag_errors_before:
+                n_in = len(parsed_segs)
+                n_cad = len(cad_blocks)
+                if n_in == n_cad:
+                    if fea_sector_symmetry is not None and fea_sector_symmetry != 1:
+                        errors.append(
+                            f"Magnet segment count ({n_in}) equals full-360 CAD count ({n_cad}) "
+                            f"but fea_sector_symmetry={fea_sector_symmetry} != 1."
+                        )
+                    else:
+                        expanded_segs = parsed_segs
+                elif n_in < n_cad:
+                    n_poles = 2 * geom.pole_pairs
+                    sector_div: int | None = None
+                    if fea_sector_symmetry is not None:
+                        if (
+                            n_poles % fea_sector_symmetry == 0
+                            and n_cad % fea_sector_symmetry == 0
+                            and n_in == n_cad // fea_sector_symmetry
+                        ):
+                            sector_div = fea_sector_symmetry
+                        else:
+                            errors.append(
+                                f"Magnet segment count mismatch: FEA has {n_in} segments with "
+                                f"fea_sector_symmetry={fea_sector_symmetry}, but CAD has {n_cad} "
+                                f"(2p={n_poles})."
+                            )
+                    elif n_cad % n_in == 0:
+                        cand_div = n_cad // n_in
+                        if n_poles % cand_div == 0:
+                            # Auto-expand ONLY when input centers occupy one contiguous sector arc.
+                            ang_sorted = sorted(float(s["theta_center_deg"]) % 360.0 for s in parsed_segs)
+                            if len(ang_sorted) == 1:
+                                min_arc = 0.0
+                            else:
+                                gaps = [
+                                    (ang_sorted[(i + 1) % len(ang_sorted)] - ang_sorted[i]) % 360.0
+                                    for i in range(len(ang_sorted))
+                                ]
+                                min_arc = 360.0 - max(gaps)
+                            if min_arc < (360.0 / cand_div) + magnet_center_tol_deg:
+                                sector_div = cand_div
+                            else:
+                                errors.append(
+                                    f"Magnet segment count mismatch: FEA has {n_in} segments "
+                                    f"spanning {min_arc:.1f} deg (not a single 1/{cand_div} sector), "
+                                    f"but CAD has {n_cad}."
+                                )
+                        else:
+                            errors.append(
+                                f"Magnet segment count mismatch: FEA has {n_in} segments "
+                                f"but CAD has {n_cad}."
+                            )
+                    else:
+                        errors.append(
+                            f"Magnet segment count mismatch: FEA has {n_in} segments "
+                            f"but CAD has {n_cad}."
+                        )
+
+                    if sector_div is not None:
+                        bc_mode = fea_sector_bc or (
+                            "anti_periodic" if (n_poles // sector_div) % 2 == 1 else "periodic"
+                        )
+                        sector_span_deg = 360.0 / sector_div
+                        expanded_segs = []
+                        for k in range(sector_div):
+                            shift = k * sector_span_deg
+                            flip = 180.0 if (bc_mode == "anti_periodic" and k % 2 == 1) else 0.0
+                            for seg in parsed_segs:
+                                rep: dict[str, float | int] = {
+                                    "index": seg["index"],
+                                    "theta_center_deg": (float(seg["theta_center_deg"]) + shift) % 360.0,
+                                    "m_global_angle_deg": (float(seg["m_global_angle_deg"]) + shift + flip) % 360.0,
+                                }
+                                if "m_angle_from_radial_deg" in seg:
+                                    rep["m_angle_from_radial_deg"] = float(seg["m_angle_from_radial_deg"]) + flip
+                                expanded_segs.append(rep)
+                else:
                     errors.append(
-                        f"Magnetisation angle mismatch for seg {seg_idx} ({best_block.label}) at "
-                        f"theta_center={fea_center_deg:.2f} deg: "
-                        f"CAD global={best_block.m_global_angle_deg:.2f} deg (rel={best_block.m_angle_from_radial_deg:+.2f} deg) "
-                        f"vs FEA global={fea_m_global_deg:.2f} deg (rel={fea_rel_str} deg), "
-                        f"|err|={err:.3f} deg > {magnet_angle_tol_deg:.3f} deg."
+                        f"Magnet segment count mismatch: FEA has {n_in} segments "
+                        f"but CAD has {n_cad}."
                     )
-            magnet_angles_verified = (
-                len(errors) == mag_errors_before and checked_magnet_segments == len(cad_blocks)
-            )
+
+            if expanded_segs is not None:
+                used_cad_indices: set[int] = set()
+                max_mag_angle_err_deg = 0.0
+                for seg in expanded_segs:
+                    seg_idx = seg["index"]
+                    fea_center_deg = (float(seg["theta_center_deg"]) - rotor_angle_offset_deg) % 360.0
+                    best_block: CadMagnetBlock | None = None
+                    best_cdiff = float("inf")
+                    for blk in cad_blocks:
+                        cdiff = abs(angle_diff_mod360_deg(blk.theta_center_deg, fea_center_deg))
+                        if cdiff < best_cdiff:
+                            best_cdiff = cdiff
+                            best_block = blk
+                    if best_block is None or not math.isfinite(best_cdiff) or best_cdiff > magnet_center_tol_deg:
+                        errors.append(
+                            f"Magnet segment {seg_idx} at theta_center={fea_center_deg:.2f} deg has no CAD block "
+                            f"within {magnet_center_tol_deg:.2f} deg (nearest diff={best_cdiff:.3f} deg)."
+                        )
+                        continue
+                    if best_block.index in used_cad_indices:
+                        errors.append(
+                            f"Magnet segment {seg_idx} at theta_center={fea_center_deg:.2f} deg duplicated "
+                            f"match to CAD block {best_block.label}."
+                        )
+                        continue
+                    used_cad_indices.add(best_block.index)
+                    checked_magnet_segments += 1
+                    fea_m_global_deg = float(seg["m_global_angle_deg"]) - rotor_angle_offset_deg
+                    err = abs(angle_diff_mod360_deg(best_block.m_global_angle_deg, fea_m_global_deg))
+                    if "m_angle_from_radial_deg" in seg:
+                        fea_m_rel_deg = float(seg["m_angle_from_radial_deg"])
+                        err_rel = abs(angle_diff_mod360_deg(best_block.m_angle_from_radial_deg, fea_m_rel_deg))
+                        err = max(err, err_rel)
+                    if not math.isfinite(err):
+                        errors.append(
+                            f"Magnetisation angle error for seg {seg_idx} ({best_block.label}) is non-finite."
+                        )
+                        continue
+                    max_mag_angle_err_deg = max(max_mag_angle_err_deg, err)
+                    if err > magnet_angle_tol_deg:
+                        fea_rel_str = (
+                            f"{float(seg['m_angle_from_radial_deg']):+.2f}"
+                            if "m_angle_from_radial_deg" in seg
+                            else "n/a"
+                        )
+                        errors.append(
+                            f"Magnetisation angle mismatch for seg {seg_idx} ({best_block.label}) at "
+                            f"theta_center={fea_center_deg:.2f} deg: "
+                            f"CAD global={best_block.m_global_angle_deg:.2f} deg (rel={best_block.m_angle_from_radial_deg:+.2f} deg) "
+                            f"vs FEA global={fea_m_global_deg:.2f} deg (rel={fea_rel_str} deg), "
+                            f"|err|={err:.3f} deg > {magnet_angle_tol_deg:.3f} deg."
+                        )
+                magnet_angles_verified = (
+                    len(errors) == mag_errors_before and checked_magnet_segments == len(cad_blocks)
+                )
 
     if errors:
         passed: bool | None = False

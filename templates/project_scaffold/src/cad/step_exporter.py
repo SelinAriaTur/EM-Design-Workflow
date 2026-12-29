@@ -354,11 +354,7 @@ def _build_shaft_solids(geom: RadialMotorCadGeometry) -> list[tuple[int, int]]:
     r_out_mm = 0.5 * geom.shaft_outer_diameter_m * 1000.0
     if geom.bearing_journal_diameter_m is not None and geom.bearing_journal_diameter_m < geom.shaft_outer_diameter_m:
         r_j_mm = 0.5 * geom.bearing_journal_diameter_m * 1000.0
-        l_center_m = (
-            geom.bearing_span_m
-            if geom.bearing_span_m is not None
-            else min(geom.resolved_total_shaft_length_m, geom.active_stack_length_m + 0.02)
-        )
+        l_center_m = geom.shaft_center_section_length_m
         l_center_mm = l_center_m * 1000.0
         f_full = _occ_annulus_face(0.0, r_j_mm)
         s_full = _occ_extrude_faces_z(f_full, -0.5 * l_shaft_mm, l_shaft_mm)

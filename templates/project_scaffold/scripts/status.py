@@ -569,6 +569,8 @@ def _inspect_deliverables_summary(project_root: Path) -> dict[str, Any]:
         "pending_items": [],
         "waiver_accepted_items": [],
         "cad_failed": False,
+        "cad_images_checked": False,
+        "cad_images_failed": False,
         "flags": [],
     }
 
@@ -577,16 +579,18 @@ def _inspect_deliverables_summary(project_root: Path) -> dict[str, Any]:
             "docs/deliverables/design_package_summary.json missing"
         )
 
+    data: dict[str, Any] | None = None
     embedded_cad: dict[str, Any] | None = None
     if summary_path.is_file():
         try:
-            data = json.loads(summary_path.read_text(encoding="utf-8"))
+            loaded_data = json.loads(summary_path.read_text(encoding="utf-8"))
         except Exception as exc:
             result["error"] = f"docs/deliverables/design_package_summary.json invalid JSON: {exc}"
             return result
-        if not isinstance(data, dict):
+        if not isinstance(loaded_data, dict):
             result["error"] = "docs/deliverables/design_package_summary.json must be a JSON object"
             return result
+        data = loaded_data
 
         checklist = data.get("gate7_checklist")
         if not isinstance(checklist, list) or not checklist:
@@ -826,6 +830,54 @@ def _inspect_deliverables_summary(project_root: Path) -> dict[str, Any]:
             result["gate7_hold_reasons"].append(
                 "CAD assembly_interference_passed is missing or null (requires assembly_interference_passed=True)"
             )
+
+    # Wire rendered CAD image verification (render_cad.py --check, mode="final") into Gate 7 [auto].
+    if summary_path.is_file() and cad_to_check is not None:
+        from src.cad.geometry_model import RadialMotorCadGeometry
+        from src.cad.render_manifest import (
+            IMAGE_MANIFEST_FILENAME,
+            verify_image_manifest_basic,
+            verify_rendered_images,
+        )
+
+        cad_dir = project_root / "docs" / "deliverables" / "cad"
+        render_dir = cad_dir / "render"
+        img_manifest = render_dir / IMAGE_MANIFEST_FILENAME
+        if not img_manifest.is_file():
+            result["cad_images_failed"] = True
+            result["gate7_hold_reasons"].append(
+                "CAD rendered images manifest missing (docs/deliverables/cad/render/image_manifest.json "
+                "— run python3 scripts/render_cad.py --final)"
+            )
+        else:
+            result["cad_images_checked"] = True
+            try:
+                if isinstance(data, dict) and isinstance(data.get("geometry"), dict):
+                    geom = RadialMotorCadGeometry.model_validate(data["geometry"])
+                    step_dir = cad_dir / "step"
+                    avail_parts = (
+                        {p.stem for p in step_dir.glob("*.step")} if step_dir.is_dir() else set()
+                    )
+                    img_res = verify_rendered_images(
+                        render_dir,
+                        cad_dir,
+                        geom,
+                        require_3d=True,
+                        allow_draft=False,
+                        available_step_parts=avail_parts or None,
+                    )
+                else:
+                    img_res = verify_image_manifest_basic(render_dir, cad_dir, allow_draft=False)
+                if not img_res.passed:
+                    result["cad_images_failed"] = True
+                    result["gate7_hold_reasons"].append(
+                        f"CAD rendered images check failed ({len(img_res.errors)} error(s)): {img_res.errors[0]}"
+                    )
+            except Exception as exc:
+                result["cad_images_failed"] = True
+                result["gate7_hold_reasons"].append(
+                    f"CAD rendered images check failed: {str(exc).splitlines()[0]}"
+                )
 
     # Cross-artifact staleness check: docs/gate7_audit.md vs design_package_summary.json
     gate7_audit_path = project_root / "docs" / "gate7_audit.md"
