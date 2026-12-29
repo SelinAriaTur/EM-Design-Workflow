@@ -20,6 +20,7 @@ python3 -m pytest -v
 - Validate `config/design_requirements.json` (Schema v2.3, raw SI units): `python3 scripts/validate_config.py`
 - Manage locked material snapshots: `python3 scripts/lock_materials.py {list,add,remove,set}`
 - Ingest local supplier/regulation PDFs from `docs/references/inbox/`: `python3 scripts/ingest_references.py`
+- Render and verify Stage 7 2D/3D CAD images: `python3 scripts/render_cad.py {--draft,--final,--check}` (3D rendering uses Blender Cycles `bpy` inside gitignored `.venv-render/`: `/opt/homebrew/bin/python3.11 -m venv .venv-render && .venv-render/bin/pip install bpy==4.5.18 numpy==1.26.4 Pillow`)
 - Check repository hygiene (no tracked PDFs, home paths, or secrets): `python3 -m pytest tests/test_repo_hygiene.py`
 
 ## Repository Layout

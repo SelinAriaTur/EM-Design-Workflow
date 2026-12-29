@@ -23,6 +23,7 @@ from src.cad.geometry_model import (
 DXF_LAYERS: dict[str, int] = {
     "STATOR_LAM": 4,       # Cyan
     "ROTOR_CORE": 3,       # Green
+    "HUB_WEB": 5,          # Blue
     "MAGNETS": 1,          # Red
     "ROTOR_SLEEVE": 6,     # Magenta
     "SHAFT": 5,            # Blue
@@ -39,6 +40,7 @@ DXF_LAYERS: dict[str, int] = {
 DXF_PREVIEW_LAYER_COLORS: dict[str, str] = {
     "STATOR_LAM": "#006b76",     # Dark teal/cyan
     "ROTOR_CORE": "#1b6e2d",     # Dark forest green
+    "HUB_WEB": "#4f6d8a",        # Steel blue-grey
     "MAGNETS": "#c62828",        # Crimson red
     "ROTOR_SLEEVE": "#8e24aa",   # Deep purple/magenta
     "SHAFT": "#1565c0",          # Strong cobalt blue
@@ -386,6 +388,9 @@ def export_dxf_package(
         c_rot.add_circle_2d(profiles.rotor_core_outer_circle, "ROTOR_CORE")
     if profiles.rotor_core_inner_circle is not None:
         c_rot.add_circle_2d(profiles.rotor_core_inner_circle, "ROTOR_CORE")
+    if geom.has_hub_web:
+        c_rot.add_circle_2d(profiles.rotor_inner_circle, "HUB_WEB")
+        c_rot.add_circle_2d(profiles.shaft_outer_circle, "HUB_WEB")
     for pocket in profiles.ipm_pocket_loops:
         c_rot.add_loop(pocket, "ROTOR_CORE")
     c_rot.add_circle_2d(profiles.shaft_outer_circle, "SHAFT")
@@ -485,6 +490,9 @@ def export_dxf_package(
         c_full.add_circle_2d(profiles.rotor_core_outer_circle, "ROTOR_CORE")
     if profiles.rotor_core_inner_circle is not None:
         c_full.add_circle_2d(profiles.rotor_core_inner_circle, "ROTOR_CORE")
+    if geom.has_hub_web:
+        c_full.add_circle_2d(profiles.rotor_inner_circle, "HUB_WEB")
+        c_full.add_circle_2d(profiles.shaft_outer_circle, "HUB_WEB")
     for mloop in profiles.magnet_loops:
         c_full.add_loop(mloop, "MAGNETS")
     c_full.add_circle_2d(profiles.shaft_outer_circle, "SHAFT")
