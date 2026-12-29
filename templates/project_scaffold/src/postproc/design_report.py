@@ -39,6 +39,20 @@ from src.postproc.recommendations import (
 class StrictReportModel(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=False)
 
+    @model_validator(mode="after")
+    def _reject_nan_floats(self) -> "StrictReportModel":
+        for field_name in type(self).model_fields:
+            val = getattr(self, field_name)
+            if isinstance(val, float) and math.isnan(val):
+                raise ValueError(f"{field_name} must not be NaN.")
+            if isinstance(val, dict):
+                for k, v in val.items():
+                    if (isinstance(k, float) and math.isnan(k)) or (
+                        isinstance(v, float) and math.isnan(v)
+                    ):
+                        raise ValueError(f"{field_name} must not contain NaN.")
+        return self
+
 
 class DocumentControl(StrictReportModel):
     report_id: str = Field(min_length=1)
@@ -838,26 +852,38 @@ def evaluate_gate_7_readiness(pkg: DesignDeliverablePackage) -> list[Gate7Signof
     # Required when sleeve or bearing limit applies; optional by topology/req only when neither is configured
     sleeve_or_bearing_req = (req.rotor_sleeve is not None) or (wind.max_bearing_temp_c is not None)
     sleeve_or_bearing_margin_pending = sleeve_or_bearing_req and (th.sleeve_or_bearing_margin_k is None)
-    sleeve_or_bearing_margin_fail = (th.sleeve_or_bearing_margin_k is not None) and (th.sleeve_or_bearing_margin_k < 0.0)
+    sleeve_or_bearing_margin_fail = (th.sleeve_or_bearing_margin_k is not None) and (
+        math.isnan(th.sleeve_or_bearing_margin_k) or th.sleeve_or_bearing_margin_k < 0.0
+    )
     # Optional by topology: sleeve temp only applies when rotor_sleeve is configured; required -> PENDING if None
     sleeve_temp_pending = (req.rotor_sleeve is not None) and (th.steady_sleeve_or_core_temp_c is None)
     sleeve_temp_fail = (
         (req.rotor_sleeve is not None)
         and (th.steady_sleeve_or_core_temp_c is not None)
-        and (th.steady_sleeve_or_core_temp_c > req.rotor_sleeve.max_operating_temp_c + 1e-6)
+        and (
+            math.isnan(th.steady_sleeve_or_core_temp_c)
+            or th.steady_sleeve_or_core_temp_c > req.rotor_sleeve.max_operating_temp_c + 1e-6
+        )
     )
     # Optional by requirement: bearing temp only applies when max_bearing_temp_c is set; required -> PENDING if None
     bearing_temp_pending = (wind.max_bearing_temp_c is not None) and (th.steady_bearing_temp_c is None)
     bearing_temp_fail = (
         (wind.max_bearing_temp_c is not None)
         and (th.steady_bearing_temp_c is not None)
-        and (th.steady_bearing_temp_c > wind.max_bearing_temp_c + 1e-6)
+        and (
+            math.isnan(th.steady_bearing_temp_c)
+            or th.steady_bearing_temp_c > wind.max_bearing_temp_c + 1e-6
+        )
     )
     # Required Gate 6 transient scenarios (M1): None -> PENDING, out-of-limit -> FAIL
     stall_temp_pending = th.stall_winding_hotspot_c is None
-    stall_temp_fail = (th.stall_winding_hotspot_c is not None) and (th.stall_winding_hotspot_c > t_wdg_lim)
+    stall_temp_fail = (th.stall_winding_hotspot_c is not None) and (
+        math.isnan(th.stall_winding_hotspot_c) or th.stall_winding_hotspot_c > t_wdg_lim
+    )
     soak_temp_pending = th.soak_back_magnet_temp_c is None
-    soak_temp_fail = (th.soak_back_magnet_temp_c is not None) and (th.soak_back_magnet_temp_c > min(t_mag_lim, t_adh_lim))
+    soak_temp_fail = (th.soak_back_magnet_temp_c is not None) and (
+        math.isnan(th.soak_back_magnet_temp_c) or th.soak_back_magnet_temp_c > min(t_mag_lim, t_adh_lim)
+    )
     th_quant_ok = (
         th.winding_cont_margin_k >= 0.0
         and th.winding_pulse_margin_k >= 0.0
@@ -939,7 +965,9 @@ def evaluate_gate_7_readiness(pkg: DesignDeliverablePackage) -> list[Gate7Signof
             )
     # Required Gate 6 adhesive shear check (M1): None -> PENDING, < 1.5 -> FAIL
     adh_sf_pending = mc.adhesive_shear_sf_sc_peak is None
-    adh_sf_fail = (mc.adhesive_shear_sf_sc_peak is not None) and (mc.adhesive_shear_sf_sc_peak < 1.5)
+    adh_sf_fail = (mc.adhesive_shear_sf_sc_peak is not None) and (
+        math.isnan(mc.adhesive_shear_sf_sc_peak) or mc.adhesive_shear_sf_sc_peak < 1.5
+    )
     bearing_l10h_req = req.rotor_core_and_shaft.bearing_min_l10h_hours
     bearing_ok = (mc.bearing_l10h_hours >= bearing_l10h_req) if bearing_l10h_req is not None else None
     shaft_ok = (mc.shaft_torsion_sf_sc_peak >= sc_sf_req) if sc_sf_req is not None else None

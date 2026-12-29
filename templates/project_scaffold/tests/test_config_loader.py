@@ -754,3 +754,12 @@ def test_run_electrical_spec_precheck_uses_regen_bus_voltage() -> None:
         run_electrical_spec_precheck(
             cfg, pole_pairs=4, psi_f_nom_wb=0.068, l_d_total_h=2.2e-4, v_dc_regen_v=0.0
         )
+
+
+def test_z2_strict_base_model_rejects_nan_and_inf() -> None:
+    for bad_value in (float("nan"), float("inf"), float("-inf")):
+        raw = _load_raw_example()
+        assert raw["rotor_sleeve"] is not None
+        raw["rotor_sleeve"]["max_operating_temp_c"] = bad_value
+        with pytest.raises(ValidationError, match="max_operating_temp_c"):
+            DesignRequirements.model_validate(raw)

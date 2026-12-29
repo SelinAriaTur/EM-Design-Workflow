@@ -16,7 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 class StrictBaseModel(BaseModel):
     """Base model forbidding undeclared fields to catch typos loudly."""
 
-    model_config = ConfigDict(extra="forbid", frozen=False)
+    model_config = ConfigDict(extra="forbid", frozen=False, allow_inf_nan=False)
 
 
 class ProjectMetadata(StrictBaseModel):

@@ -8,6 +8,7 @@ import re
 from pathlib import Path
 
 import pytest
+from pydantic import ValidationError
 
 from src.cad.geometry_model import build_cad_geometry_from_config
 from src.config_loader import load_design_requirements
@@ -1860,3 +1861,61 @@ def test_gate7_hub_web_fail_closed_rendering_and_recommendations(tmp_path: Path)
     assert any("high-speed trim balancing" in t.lower() for t in titles)
     assert any("torque-plus-bending shrink-fit" in t.lower() for t in titles)
     assert any("edge lift-off" in t.lower() for t in titles)
+
+
+def test_z1_strict_report_model_rejects_nan_and_allows_inf_radial_sf() -> None:
+    base = _synthetic_package()
+    thermal_nan_fields = (
+        "steady_sleeve_or_core_temp_c",
+        "steady_bearing_temp_c",
+        "stall_winding_hotspot_c",
+        "soak_back_magnet_temp_c",
+        "sleeve_or_bearing_margin_k",
+    )
+    thermal_base = base.thermal_summary.model_dump()
+    for field_name in thermal_nan_fields:
+        with pytest.raises(ValidationError, match=field_name):
+            ThermalSummary.model_validate(thermal_base | {field_name: float("nan")})
+
+    mech_base = base.mechanical_summary.model_dump()
+    with pytest.raises(ValidationError, match="adhesive_shear_sf_sc_peak"):
+        MechanicalNvhSummary.model_validate(mech_base | {"adhesive_shear_sf_sc_peak": float("nan")})
+
+    with pytest.raises(ValidationError, match="torsional_crossings_rpm"):
+        MechanicalNvhSummary.model_validate(mech_base | {"torsional_crossings_rpm": {1: float("nan")}})
+
+    # Defense-in-depth: even unvalidated model_copy(update=...) NaN values must FAIL Gate 7.
+    base_cfg = base.requirements.model_copy(
+        update={
+            "winding_and_cooling": base.requirements.winding_and_cooling.model_copy(
+                update={"max_bearing_temp_c": 140.0}
+            )
+        }
+    )
+    base_for_nan = base.model_copy(update={"requirements": base_cfg})
+    assert base_for_nan.requirements.rotor_sleeve is not None
+    for field_name in thermal_nan_fields:
+        pkg_nan = base_for_nan.model_copy(
+            update={"thermal_summary": base_for_nan.thermal_summary.model_copy(update={field_name: float("nan")})}
+        )
+        row = next(i for i in evaluate_gate_7_readiness(pkg_nan) if "Thermal" in i.gate_item)
+        assert row.status == "FAIL", f"Expected FAIL for thermal NaN field {field_name}"
+
+    pkg_adh_nan = base_for_nan.model_copy(
+        update={
+            "mechanical_summary": base_for_nan.mechanical_summary.model_copy(
+                update={"adhesive_shear_sf_sc_peak": float("nan")}
+            )
+        }
+    )
+    row_mech = next(i for i in evaluate_gate_7_readiness(pkg_adh_nan) if "Mechanical Containment" in i.gate_item)
+    assert row_mech.status == "FAIL"
+
+    # Infinite radial delamination SF remains valid for sleeve under radial compression.
+    mech_inf = MechanicalNvhSummary.model_validate(
+        mech_base | {"sleeve_min_radial_delam_sf": float("inf"), "sleeve_radial_stress_compressive": True}
+    )
+    assert mech_inf.sleeve_min_radial_delam_sf == float("inf")
+    pkg_inf = base_for_nan.model_copy(update={"mechanical_summary": mech_inf})
+    row_inf = next(i for i in evaluate_gate_7_readiness(pkg_inf) if "Mechanical Containment" in i.gate_item)
+    assert row_inf.status == "PASS"
